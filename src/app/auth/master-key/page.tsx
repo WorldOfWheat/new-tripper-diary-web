@@ -1,0 +1,168 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import { Shield, Eye, EyeOff, AlertCircle } from "lucide-react";
+import { useAuth } from "@/components/providers/AuthProvider";
+import { useTranslation } from "@/lib/i18n";
+import { Button } from "@/components/ui/Button";
+
+export default function MasterKeyPage() {
+    const { t } = useTranslation();
+    const router = useRouter();
+    const { state, setupMasterPassword, verifyMasterPassword } = useAuth();
+    const [password, setPassword] = useState("");
+    const [confirmPassword, setConfirmPassword] = useState("");
+    const [showPassword, setShowPassword] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+    const [loading, setLoading] = useState(false);
+
+    useEffect(() => {
+        if (state.stage === "authenticated") {
+            router.replace("/");
+        } else if (state.stage === "unauthenticated") {
+            router.replace("/auth/login");
+        }
+    }, [state.stage, router]);
+
+    const needsSetup = state.stage === "oauth_done" && state.needsMasterKeySetup;
+
+    const handleSubmit = async () => {
+        setError(null);
+        if (!password) {
+            setError(t("auth.master_key.placeholder"));
+            return;
+        }
+        if (needsSetup && password !== confirmPassword) {
+            setError("Passwords do not match");
+            return;
+        }
+        if (password.length < 6) {
+            setError("Password must be at least 6 characters");
+            return;
+        }
+
+        setLoading(true);
+        try {
+            if (needsSetup) {
+                await setupMasterPassword(password);
+            } else {
+                await verifyMasterPassword(password);
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : t("auth.master_key.error"));
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    if (state.stage === "loading") {
+        return (
+            <div className="flex min-h-screen items-center justify-center psychedelic-bg">
+                <div className="text-center">
+                    <div className="h-16 w-16 rounded-full border-4 border-white border-t-transparent animate-spin mx-auto mb-4" />
+                    <h1 className="text-2xl font-bold text-white mb-2">{t("auth.fullscreen.title")}</h1>
+                    <p className="text-white/70">{t("auth.fullscreen.desc")}</p>
+                </div>
+            </div>
+        );
+    }
+
+    if (state.stage === "unauthenticated") return null;
+
+    return (
+        <div className="flex min-h-screen items-center justify-center psychedelic-bg p-4">
+            <div className="w-full max-w-md">
+                <div className="text-center mb-8">
+                    <div className={`h-20 w-20 rounded-2xl flex items-center justify-center mx-auto mb-4 ${needsSetup ? "bg-orange-500/20" : "bg-purple-500/20"} backdrop-blur-sm`}>
+                        {needsSetup ? (
+                            <AlertCircle className="h-10 w-10 text-orange-300" />
+                        ) : (
+                            <Shield className="h-10 w-10 text-purple-300" />
+                        )}
+                    </div>
+                    <h1 className="text-3xl font-bold text-white mb-2">
+                        {needsSetup ? t("auth.master_key.setup") : t("auth.master_key.title")}
+                    </h1>
+                    <p className="text-white/70">
+                        {needsSetup ? t("auth.master_key.setup_desc") : t("auth.master_key.placeholder")}
+                    </p>
+                </div>
+
+                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-8">
+                    {error && (
+                        <div
+                            className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm flex items-center gap-2"
+                            role="alert"
+                        >
+                            <AlertCircle className="h-4 w-4 flex-shrink-0" />
+                            {error}
+                        </div>
+                    )}
+
+                    <div className="space-y-4">
+                        <div>
+                            <label htmlFor="master-password" className="block text-sm font-medium text-white/70 mb-1">
+                                {t("auth.master_key.password")}
+                            </label>
+                            <div className="relative">
+                                <input
+                                    id="master-password"
+                                    type={showPassword ? "text" : "password"}
+                                    value={password}
+                                    onChange={(e) => setPassword(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === "Enter") handleSubmit(); }}
+                                    placeholder={t("auth.master_key.placeholder")}
+                                    className="w-full px-4 py-3 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 focus:outline-none focus:ring-2 focus:ring-purple-400 focus:border-transparent transition-all pr-12"
+                                    autoFocus
+                                    aria-label={t("auth.master_key.password")}
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPassword(!showPassword)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/50 hover:text-white/80 transition-colors"
+                                    aria-label={showPassword ? "Hide password" : "Show password"}
+                                >
+                                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                                </button>
+                            </div>
+                        </div>
+
+                        {needsSetup && (
+                            <div>
+                                <label htmlFor="confirm-password" className="block text-sm font-medium text-white/70 mb-1">
+                                    {t("auth.master_key.confirm")}
+                                </label>
+                                <input
+                                    id="confirm-password"
+                                    type={showPassword ? "text" : "password"}
+                                    value={confirmPassword}
+                                    onChange={(e) => setConfirmPassword(e.target.value)}
+                                    onKeyDown={(e) => { if (e.key === "Enter") handleSubmit(); }}
+                                    placeholder={t("auth.master_key.confirm")}
+                                    className="w-full px-4 py-3 bg-white/10 border border-white/20 rounded-xl text-white placeholder-white/40 focus:outline-none focus:ring-2 focus:ring-purple-400 focus:border-transparent transition-all"
+                                    aria-label={t("auth.master_key.confirm")}
+                                />
+                            </div>
+                        )}
+
+                        <Button
+                            variant="secondary"
+                            size="lg"
+                            onClick={handleSubmit}
+                            loading={loading}
+                            className="w-full bg-white text-purple-700 hover:bg-white/90 font-bold"
+                        >
+                            {needsSetup ? t("auth.master_key.setup") : t("auth.master_key.verify")}
+                        </Button>
+                    </div>
+
+                    {/* Security note */}
+                    <p className="text-center text-white/40 text-xs mt-6">
+                        Your master password never leaves your device. It is used to derive encryption keys using Argon2id.
+                    </p>
+                </div>
+            </div>
+        </div>
+    );
+}

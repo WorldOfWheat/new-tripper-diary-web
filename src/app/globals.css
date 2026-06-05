@@ -1,8 +1,23 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #faf5ff;
+  --foreground: #1a1025;
+  --psychedelic-start: #7c3aed;
+  --psychedelic-mid: #ec4899;
+  --psychedelic-end: #f97316;
+  --card-bg: #ffffff;
+  --card-border: #e9d5ff;
+}
+
+.dark {
+  --background: #0a0015;
+  --foreground: #e8e0f0;
+  --psychedelic-start: #a78bfa;
+  --psychedelic-mid: #f472b6;
+  --psychedelic-end: #fb923c;
+  --card-bg: #1a1025;
+  --card-border: #3b2a5e;
 }
 
 @theme inline {
@@ -12,15 +27,95 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* Psychedelic gradient animations */
+@keyframes gradient-shift {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+.psychedelic-bg {
+  background: linear-gradient(
+    135deg,
+    var(--psychedelic-start),
+    var(--psychedelic-mid),
+    var(--psychedelic-end),
+    var(--psychedelic-start)
+  );
+  background-size: 300% 300%;
+  animation: gradient-shift 10s ease infinite;
+}
+
+.psychedelic-text {
+  background: linear-gradient(
+    to right,
+    var(--psychedelic-start),
+    var(--psychedelic-mid),
+    var(--psychedelic-end)
+  );
+  background-size: 200% 200%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: gradient-shift 6s ease infinite;
+}
+
+.psychedelic-border {
+  border: 2px solid transparent;
+  background-image: linear-gradient(var(--card-bg), var(--card-bg)),
+    linear-gradient(
+      135deg,
+      var(--psychedelic-start),
+      var(--psychedelic-mid),
+      var(--psychedelic-end)
+    );
+  background-origin: border-box;
+  background-clip: padding-box, border-box;
+}
+
+.psychedelic-glow {
+  box-shadow: 0 0 20px rgba(124, 58, 237, 0.3), 0 0 40px rgba(236, 72, 153, 0.2);
+}
+
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: linear-gradient(
+    to bottom,
+    var(--psychedelic-start),
+    var(--psychedelic-end)
+  );
+  border-radius: 3px;
+}
+
+/* Focus visible for accessibility */
+*:focus-visible {
+  outline: 2px solid var(--psychedelic-start);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  .psychedelic-bg,
+  .psychedelic-text {
+    animation: none;
+  }
 }

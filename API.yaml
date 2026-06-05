@@ -1,0 +1,1610 @@
+openapi: 3.1.0
+info:
+  title: E2EE Journal API
+  version: 0.1.0
+servers:
+  - url: /api/v1
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: Auth
+  - name: Me
+  - name: CryptoIdentity
+  - name: Prekeys
+  - name: Users
+  - name: Objects
+  - name: Entries
+  - name: Friends
+  - name: Shares
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              examples: ["invalid_request"]
+            message:
+              type: string
+            details:
+              type: object
+              additionalProperties: true
+
+    CipherEnvelope:
+      type: object
+      required: [ciphertext_b64, alg, nonce_b64, version]
+      properties:
+        ciphertext_b64:
+          type: string
+        alg:
+          type: string
+          examples: ["XChaCha20-Poly1305"]
+        nonce_b64:
+          type: string
+        aad_b64:
+          type: string
+          nullable: true
+        version:
+          type: integer
+          minimum: 1
+
+    OAuthProvider:
+      type: object
+      required: [provider, auth_url]
+      properties:
+        provider:
+          type: string
+          enum: [google, github]
+        auth_url:
+          type: string
+
+    UserSummary:
+      type: object
+      required: [user_id, display_name]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        display_name:
+          type: string
+        avatar_url:
+          type: string
+          nullable: true
+
+    Me:
+      allOf:
+        - $ref: "#/components/schemas/UserSummary"
+        - type: object
+          required: [created_at]
+          properties:
+            created_at:
+              type: string
+              format: date-time
+
+    MasterKeyChallenge:
+      type: object
+      required: [challenge_id, challenge_b64, created_at, expires_at]
+      properties:
+        challenge_id:
+          type: string
+          format: uuid
+        challenge_b64:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+
+    MasterKeyVerifierUpsertRequest:
+      type: object
+      required: [verifier_version, kdf_params, salt_b64, verifier_b64]
+      properties:
+        verifier_version:
+          type: integer
+          minimum: 1
+        kdf_params:
+          type: object
+          required: [name, m, t, p]
+          properties:
+            name:
+              type: string
+              enum: [argon2id]
+            m:
+              type: integer
+              minimum: 1
+            t:
+              type: integer
+              minimum: 1
+            p:
+              type: integer
+              minimum: 1
+        salt_b64:
+          type: string
+        verifier_b64:
+          type: string
+        hint:
+          type: string
+          nullable: true
+
+    MasterKeyVerifyRequest:
+      type: object
+      required: [challenge_id, proof_b64]
+      properties:
+        challenge_id:
+          type: string
+          format: uuid
+        proof_b64:
+          type: string
+
+    MasterKeyVerifyResponse:
+      type: object
+      required: [valid]
+      properties:
+        valid:
+          type: boolean
+
+    CryptoIdentityUpsertRequest:
+      type: object
+      required:
+        - identity_version
+        - signing_public_key_b64
+        - key_agreement_public_key_b64
+        - private_keys_wrapped_by_master
+        - device_label
+      properties:
+        identity_version:
+          type: integer
+          minimum: 1
+        signing_public_key_b64:
+          type: string
+        key_agreement_public_key_b64:
+          type: string
+        private_keys_wrapped_by_master:
+          $ref: "#/components/schemas/CipherEnvelope"
+        device_label:
+          type: string
+
+    StatusOk:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          examples: ["ok"]
+
+    Prekey:
+      type: object
+      required: [prekey_id, public_key_b64, signature_b64]
+      properties:
+        prekey_id:
+          type: integer
+          minimum: 1
+        public_key_b64:
+          type: string
+        signature_b64:
+          type: string
+
+    UploadPrekeysRequest:
+      type: object
+      required: [identity_version, prekeys]
+      properties:
+        identity_version:
+          type: integer
+          minimum: 1
+        prekeys:
+          type: array
+          items:
+            $ref: "#/components/schemas/Prekey"
+          minItems: 1
+
+    UploadPrekeysResponse:
+      type: object
+      required: [accepted]
+      properties:
+        accepted:
+          type: integer
+          minimum: 0
+
+    PrekeyStatusResponse:
+      type: object
+      required: [remaining_one_time_prekeys]
+      properties:
+        remaining_one_time_prekeys:
+          type: integer
+          minimum: 0
+        last_uploaded_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    ClaimPrekeyRequest:
+      type: object
+      required: [user_id]
+      properties:
+        user_id:
+          type: string
+          format: uuid
+
+    ClaimPrekeyResponse:
+      type: object
+      required:
+        - user_id
+        - identity_version
+        - signing_public_key_b64
+        - key_agreement_public_key_b64
+        - one_time_prekey
+      properties:
+        user_id:
+          type: string
+          format: uuid
+        identity_version:
+          type: integer
+        signing_public_key_b64:
+          type: string
+        key_agreement_public_key_b64:
+          type: string
+        one_time_prekey:
+          $ref: "#/components/schemas/Prekey"
+
+    ObjectKind:
+      type: string
+      enum: [text_json, image]
+
+    PresignUploadItem:
+      type: object
+      required: [kind, content_type, byte_size, checksum_sha256_b64]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ObjectKind"
+        content_type:
+          type: string
+        byte_size:
+          type: integer
+          minimum: 1
+        checksum_sha256_b64:
+          type: string
+
+    PresignUploadRequest:
+      type: object
+      required: [purpose, items]
+      properties:
+        purpose:
+          type: string
+          enum: [entry_payload]
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/PresignUploadItem"
+          minItems: 1
+
+    PresignedUploadObject:
+      type: object
+      required: [object_id, kind, method, upload_url, headers, expires_at]
+      properties:
+        object_id:
+          type: string
+          format: uuid
+        kind:
+          $ref: "#/components/schemas/ObjectKind"
+        method:
+          type: string
+          enum: [PUT]
+        upload_url:
+          type: string
+        headers:
+          type: object
+          additionalProperties:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    PresignUploadResponse:
+      type: object
+      required: [upload_batch_id, objects]
+      properties:
+        upload_batch_id:
+          type: string
+          format: uuid
+        objects:
+          type: array
+          items:
+            $ref: "#/components/schemas/PresignedUploadObject"
+
+    CommitObjectsRequest:
+      type: object
+      required: [upload_batch_id, objects]
+      properties:
+        upload_batch_id:
+          type: string
+          format: uuid
+        objects:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [object_id]
+            properties:
+              object_id:
+                type: string
+                format: uuid
+
+    PresignDownloadRequest:
+      type: object
+      required: [objects]
+      properties:
+        objects:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [object_id]
+            properties:
+              object_id:
+                type: string
+                format: uuid
+
+    PresignedDownload:
+      type: object
+      required: [object_id, method, download_url, expires_at]
+      properties:
+        object_id:
+          type: string
+          format: uuid
+        method:
+          type: string
+          enum: [GET]
+        download_url:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+    PresignDownloadResponse:
+      type: object
+      required: [downloads]
+      properties:
+        downloads:
+          type: array
+          items:
+            $ref: "#/components/schemas/PresignedDownload"
+
+    EntryPayloadObjects:
+      type: object
+      required: [text_object_id, image_object_ids]
+      properties:
+        text_object_id:
+          type: string
+          format: uuid
+        image_object_ids:
+          type: array
+          items:
+            type: string
+            format: uuid
+          description: "Ordered list; server MUST preserve order."
+          default: []
+
+    CreateEntryRequest:
+      type: object
+      required:
+        - title
+        - starred
+        - occurred_on
+        - entry_key_wrapped_by_master
+        - payload_manifest_cipher
+        - payload_objects
+      properties:
+        title:
+          type: string
+          description: "Plaintext title stored in DB."
+        starred:
+          type: boolean
+        occurred_on:
+          type: string
+          format: date
+        entry_key_wrapped_by_master:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_manifest_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_objects:
+          $ref: "#/components/schemas/EntryPayloadObjects"
+
+    CreateEntryResponse:
+      type: object
+      required: [entry_id, created_at, updated_at]
+      properties:
+        entry_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    EntryListItem:
+      type: object
+      required: [entry_id, title, starred, occurred_on, created_at, updated_at]
+      properties:
+        entry_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        starred:
+          type: boolean
+        occurred_on:
+          type: string
+          format: date
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+    EntryDetail:
+      type: object
+      required:
+        - entry_id
+        - title
+        - starred
+        - occurred_on
+        - created_at
+        - updated_at
+        - entry_key_wrapped_by_master
+        - payload_manifest_cipher
+        - payload_objects
+      properties:
+        entry_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+        starred:
+          type: boolean
+        occurred_on:
+          type: string
+          format: date
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        entry_key_wrapped_by_master:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_manifest_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_objects:
+          $ref: "#/components/schemas/EntryPayloadObjects"
+
+    ListEntriesResponse:
+      type: object
+      required: [entries]
+      properties:
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/EntryListItem"
+        next_cursor:
+          type: string
+          nullable: true
+
+    PatchEntryRequest:
+      type: object
+      properties:
+        title:
+          type: string
+        starred:
+          type: boolean
+        occurred_on:
+          type: string
+          format: date
+      additionalProperties: false
+
+    ReplaceEntryPayloadRequest:
+      type: object
+      required:
+        [entry_key_wrapped_by_master, payload_manifest_cipher, payload_objects]
+      properties:
+        entry_key_wrapped_by_master:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_manifest_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_objects:
+          $ref: "#/components/schemas/EntryPayloadObjects"
+
+    FriendHandshakeMessage:
+      type: object
+      required:
+        [
+          type,
+          sender_identity_version,
+          sender_ephemeral_public_key_b64,
+          payload_cipher,
+          signature_b64,
+        ]
+      properties:
+        type:
+          type: string
+          enum: [handshake-v1]
+        sender_identity_version:
+          type: integer
+          minimum: 1
+        sender_ephemeral_public_key_b64:
+          type: string
+        payload_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+        signature_b64:
+          type: string
+
+    CreateFriendRequestRequest:
+      type: object
+      required: [to_user_id, using_prekey, handshake_message]
+      properties:
+        to_user_id:
+          type: string
+          format: uuid
+        using_prekey:
+          type: object
+          required: [prekey_id, recipient_identity_version]
+          properties:
+            prekey_id:
+              type: integer
+            recipient_identity_version:
+              type: integer
+        handshake_message:
+          $ref: "#/components/schemas/FriendHandshakeMessage"
+
+    CreateFriendRequestResponse:
+      type: object
+      required: [friend_request_id, status, created_at]
+      properties:
+        friend_request_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [pending]
+        created_at:
+          type: string
+          format: date-time
+
+    FriendRequestIncomingItem:
+      type: object
+      required: [friend_request_id, from_user, status, created_at]
+      properties:
+        friend_request_id:
+          type: string
+          format: uuid
+        from_user:
+          $ref: "#/components/schemas/UserSummary"
+        status:
+          type: string
+          enum: [pending, active, rejected, cancelled]
+        created_at:
+          type: string
+          format: date-time
+
+    ListIncomingFriendRequestsResponse:
+      type: object
+      required: [requests]
+      properties:
+        requests:
+          type: array
+          items:
+            $ref: "#/components/schemas/FriendRequestIncomingItem"
+        next_cursor:
+          type: string
+          nullable: true
+
+    HandshakeMessageItem:
+      type: object
+      required: [message_id, direction, handshake_message, created_at]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        direction:
+          type: string
+          enum: [incoming, outgoing]
+        handshake_message:
+          $ref: "#/components/schemas/FriendHandshakeMessage"
+        created_at:
+          type: string
+          format: date-time
+
+    ListHandshakeMessagesResponse:
+      type: object
+      required: [messages]
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/HandshakeMessageItem"
+        next_cursor:
+          type: string
+          nullable: true
+
+    PostHandshakeMessageRequest:
+      type: object
+      required: [handshake_message]
+      properties:
+        handshake_message:
+          $ref: "#/components/schemas/FriendHandshakeMessage"
+
+    PostHandshakeMessageResponse:
+      type: object
+      required: [message_id, created_at]
+      properties:
+        message_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+
+    FriendshipListItem:
+      type: object
+      required: [friendship_id, user, created_at]
+      properties:
+        friendship_id:
+          type: string
+          format: uuid
+        user:
+          $ref: "#/components/schemas/UserSummary"
+        created_at:
+          type: string
+          format: date-time
+
+    ListFriendsResponse:
+      type: object
+      required: [friends]
+      properties:
+        friends:
+          type: array
+          items:
+            $ref: "#/components/schemas/FriendshipListItem"
+
+    CreateShareRequest:
+      type: object
+      required: [entry_id, to_user_id, entry_key_wrapped_for_recipient]
+      properties:
+        entry_id:
+          type: string
+          format: uuid
+        to_user_id:
+          type: string
+          format: uuid
+        entry_key_wrapped_for_recipient:
+          $ref: "#/components/schemas/CipherEnvelope"
+        note_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+
+    CreateShareResponse:
+      type: object
+      required: [share_id, status, created_at]
+      properties:
+        share_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [sent]
+        created_at:
+          type: string
+          format: date-time
+
+    ShareIncomingListItem:
+      type: object
+      required: [share_id, from_user, entry_id, created_at]
+      properties:
+        share_id:
+          type: string
+          format: uuid
+        from_user:
+          $ref: "#/components/schemas/UserSummary"
+        entry_id:
+          type: string
+          format: uuid
+        created_at:
+          type: string
+          format: date-time
+
+    ListIncomingSharesResponse:
+      type: object
+      required: [shares]
+      properties:
+        shares:
+          type: array
+          items:
+            $ref: "#/components/schemas/ShareIncomingListItem"
+        next_cursor:
+          type: string
+          nullable: true
+
+    ShareDetail:
+      type: object
+      required:
+        [
+          share_id,
+          from_user,
+          to_user_id,
+          entry_id,
+          entry_key_wrapped_for_recipient,
+          created_at,
+        ]
+      properties:
+        share_id:
+          type: string
+          format: uuid
+        from_user:
+          $ref: "#/components/schemas/UserSummary"
+        to_user_id:
+          type: string
+          format: uuid
+        entry_id:
+          type: string
+          format: uuid
+        entry_key_wrapped_for_recipient:
+          $ref: "#/components/schemas/CipherEnvelope"
+        note_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+        created_at:
+          type: string
+          format: date-time
+        revoked_at:
+          type: string
+          format: date-time
+          nullable: true
+
+    SharedEntryDetail:
+      type: object
+      required:
+        [
+          entry_id,
+          owner_user_id,
+          title,
+          starred,
+          occurred_on,
+          payload_manifest_cipher,
+          payload_objects,
+          created_at,
+          updated_at,
+        ]
+      properties:
+        entry_id:
+          type: string
+          format: uuid
+        owner_user_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          description: "Plaintext title visible to recipient (as per requirement)."
+        starred:
+          type: boolean
+          description: "Owner's starred status (as per requirement)."
+        occurred_on:
+          type: string
+          format: date
+        payload_manifest_cipher:
+          $ref: "#/components/schemas/CipherEnvelope"
+        payload_objects:
+          $ref: "#/components/schemas/EntryPayloadObjects"
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+
+  responses:
+    Unauthorized:
+      description: Unauthorized
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+
+paths:
+  /auth/oauth/providers:
+    get:
+      tags: [Auth]
+      security: []
+      summary: Get OAuth providers and auth URLs
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [providers]
+                properties:
+                  providers:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/OAuthProvider"
+
+  /auth/oauth/callback:
+    post:
+      tags: [Auth]
+      security: []
+      summary: OAuth callback exchange code for tokens
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider, code, redirect_uri]
+              properties:
+                provider:
+                  type: string
+                  enum: [google, github]
+                code:
+                  type: string
+                redirect_uri:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  [
+                    access_token,
+                    refresh_token,
+                    expires_in,
+                    user,
+                    onboarding_required,
+                  ]
+                properties:
+                  access_token:
+                    type: string
+                  refresh_token:
+                    type: string
+                  expires_in:
+                    type: integer
+                  onboarding_required:
+                    type: boolean
+                  user:
+                    $ref: "#/components/schemas/UserSummary"
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      security: []
+      summary: Refresh access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refresh_token]
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [access_token, expires_in]
+                properties:
+                  access_token:
+                    type: string
+                  expires_in:
+                    type: integer
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout (invalidate refresh token/session)
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me:
+    get:
+      tags: [Me]
+      summary: Get current user profile
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me/master-key/challenge:
+    get:
+      tags: [Me]
+      summary: Get master key verification challenge
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MasterKeyChallenge"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me/master-key/verifier:
+    post:
+      tags: [Me]
+      summary: Set/Update master key verifier (onboarding)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MasterKeyVerifierUpsertRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me/master-key/verify:
+    post:
+      tags: [Me]
+      summary: Verify master key proof
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/MasterKeyVerifyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MasterKeyVerifyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me/crypto-identity:
+    put:
+      tags: [CryptoIdentity]
+      summary: Upsert crypto identity (public keys + private keys wrapped by master key)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CryptoIdentityUpsertRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me/prekeys:
+    post:
+      tags: [Prekeys]
+      summary: Upload one-time prekeys
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UploadPrekeysRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadPrekeysResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /me/prekeys/status:
+    get:
+      tags: [Prekeys]
+      summary: Get remaining one-time prekeys status
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PrekeyStatusResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /prekeys/claim:
+    post:
+      tags: [Prekeys]
+      summary: Claim recipient prekey bundle (consumes one-time prekey)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClaimPrekeyRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaimPrekeyResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /users/search:
+    get:
+      tags: [Users]
+      summary: Search users
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users]
+                properties:
+                  users:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/UserSummary"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /objects/presign-upload:
+    post:
+      tags: [Objects]
+      summary: Create batch presigned upload URLs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PresignUploadRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PresignUploadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /objects/commit:
+    post:
+      tags: [Objects]
+      summary: Commit uploaded objects (optional but recommended)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CommitObjectsRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /objects/presign-download:
+    post:
+      tags: [Objects]
+      summary: Create batch presigned download URLs
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PresignDownloadRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PresignDownloadResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /entries:
+    post:
+      tags: [Entries]
+      summary: Create entry
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateEntryRequest"
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateEntryResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    get:
+      tags: [Entries]
+      summary: List entries (no full-text search)
+      parameters:
+        - name: from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: starred
+          in: query
+          required: false
+          schema:
+            type: boolean
+        - name: sort
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [occurred_on_desc, occurred_on_asc]
+            default: occurred_on_desc
+        - name: cursor
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 20
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListEntriesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /entries/{entry_id}:
+    get:
+      tags: [Entries]
+      summary: Get entry detail (returns object_ids; use presign-download to fetch)
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EntryDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    patch:
+      tags: [Entries]
+      summary: Patch entry metadata (title/starred/occurred_on)
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PatchEntryRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    delete:
+      tags: [Entries]
+      summary: Delete entry
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /entries/{entry_id}/payload:
+    put:
+      tags: [Entries]
+      summary: Replace entry payload (objects/manifest/entry_key_wrapped_by_master)
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReplaceEntryPayloadRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /friends/requests:
+    post:
+      tags: [Friends]
+      summary: Send friend request using recipient prekey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateFriendRequestRequest"
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateFriendRequestResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /friends/requests/incoming:
+    get:
+      tags: [Friends]
+      summary: List incoming friend requests
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListIncomingFriendRequestsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /friends/requests/{friend_request_id}/handshake-messages:
+    get:
+      tags: [Friends]
+      summary: List handshake messages for a friend request
+      parameters:
+        - name: friend_request_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListHandshakeMessagesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+    post:
+      tags: [Friends]
+      summary: Post a handshake message (multi-round supported)
+      parameters:
+        - name: friend_request_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostHandshakeMessageRequest"
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PostHandshakeMessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /friends/requests/{friend_request_id}/accept:
+    post:
+      tags: [Friends]
+      summary: Accept friend request
+      parameters:
+        - name: friend_request_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /friends/requests/{friend_request_id}/reject:
+    post:
+      tags: [Friends]
+      summary: Reject friend request
+      parameters:
+        - name: friend_request_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /friends:
+    get:
+      tags: [Friends]
+      summary: List friends
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListFriendsResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shares:
+    post:
+      tags: [Shares]
+      summary: Share a single entry with a friend (entry key wrapped for recipient)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateShareRequest"
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateShareResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shares/incoming:
+    get:
+      tags: [Shares]
+      summary: List incoming shares (lightweight list)
+      parameters:
+        - name: cursor
+          in: query
+          required: false
+          schema: { type: string }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 20 }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListIncomingSharesResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shares/{share_id}:
+    get:
+      tags: [Shares]
+      summary: Get share detail (includes wrapped entry key ciphertext)
+      parameters:
+        - name: share_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ShareDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shares/{share_id}/revoke:
+    post:
+      tags: [Shares]
+      summary: Revoke a share
+      parameters:
+        - name: share_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusOk"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /shared-entries/{entry_id}:
+    get:
+      tags: [Shares]
+      summary: Get shared entry detail (title visible; starred is owner's)
+      parameters:
+        - name: entry_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SharedEntryDetail"
+        "401":
+          $ref: "#/components/responses/Unauthorized"

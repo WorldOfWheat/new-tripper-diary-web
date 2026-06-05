@@ -1,8 +1,8 @@
 "use client";
 
-import { Suspense, useCallback, useEffect, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { KeyRound, LogIn, Shield } from "lucide-react";
+import { LogIn, Shield } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -109,24 +109,6 @@ function LoginContent() {
                             {t("auth.login.oauth.github")}
                         </Button>
 
-                        <div className="relative my-2">
-                            <div className="absolute inset-0 flex items-center">
-                                <div className="w-full border-t border-white/20" />
-                            </div>
-                            <div className="relative flex justify-center">
-                                <span className="px-3 text-sm text-white/50 bg-transparent">or</span>
-                            </div>
-                        </div>
-
-                        <Button
-                            variant="outline"
-                            size="lg"
-                            onClick={() => router.push("/auth/master-key")}
-                            className="w-full border-white/30 text-white hover:bg-white/10"
-                            leftIcon={<KeyRound className="h-5 w-5" />}
-                        >
-                            {t("auth.login.master_key")}
-                        </Button>
                     </div>
                 </div>
 

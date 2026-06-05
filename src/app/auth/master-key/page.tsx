@@ -18,14 +18,15 @@ export default function MasterKeyPage() {
     const [loading, setLoading] = useState(false);
 
     useEffect(() => {
-        if (state.stage === "authenticated") {
+        if (state.stage === "authenticated" && state.masterKey !== null) {
             router.replace("/");
         } else if (state.stage === "unauthenticated") {
             router.replace("/auth/login");
         }
     }, [state.stage, router]);
 
-    const needsSetup = state.stage === "oauth_done" && state.needsMasterKeySetup;
+    const needsSetup =
+        (state.stage === "oauth_done" && state.needsMasterKeySetup);
 
     const handleSubmit = async () => {
         setError(null);
@@ -34,11 +35,11 @@ export default function MasterKeyPage() {
             return;
         }
         if (needsSetup && password !== confirmPassword) {
-            setError("Passwords do not match");
+            setError(t("auth.master_key.passwords_mismatch"));
             return;
         }
         if (password.length < 6) {
-            setError("Password must be at least 6 characters");
+            setError(t("auth.master_key.password_too_short"));
             return;
         }
 
@@ -159,7 +160,7 @@ export default function MasterKeyPage() {
 
                     {/* Security note */}
                     <p className="text-center text-white/40 text-xs mt-6">
-                        Your master password never leaves your device. It is used to derive encryption keys using Argon2id.
+                        {t("auth.master_key.security_note")}
                     </p>
                 </div>
             </div>

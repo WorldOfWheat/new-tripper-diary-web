@@ -1,6 +1,6 @@
 import { CipherEnvelope } from './crypto/types';
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
+export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 // Custom error to differentiate offline server from other errors
 export class ApiOfflineError extends Error {
@@ -68,6 +68,137 @@ export async function computeSha256Base64(bytes: Uint8Array): Promise<string> {
   return btoa(binary);
 }
 
+// ---------------------------------------------------------------------------
+// Type definitions matching OpenAPI schemas
+// ---------------------------------------------------------------------------
+
+// Auth
+export interface OAuthProvider {
+  provider: 'google' | 'github';
+  auth_url: string;
+}
+
+export interface OAuthProvidersResponse {
+  providers: OAuthProvider[];
+}
+
+export interface OAuthCallbackRequest {
+  provider: 'google' | 'github';
+  code: string;
+  redirect_uri: string;
+}
+
+export interface UserSummary {
+  user_id: string;
+  display_name: string;
+  email?: string | null;
+  avatar_url?: string | null;
+}
+
+export interface OAuthCallbackResponse {
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  user: UserSummary;
+  onboarding_required: boolean;
+}
+
+export interface RefreshTokenRequest {
+  refresh_token: string;
+}
+
+export interface RefreshTokenResponse {
+  access_token: string;
+  expires_in: number;
+}
+
+// Me
+export interface MeResponse {
+  user_id: string;
+  display_name: string;
+  avatar_url?: string | null;
+  created_at: string;
+}
+
+// Master Key
+export interface KDFParams {
+  name: 'argon2id';
+  m: number;
+  t: number;
+  p: number;
+}
+
+export interface MasterKeyChallengeResponse {
+  challenge_id: string;
+  challenge_b64: string;
+  created_at: string;
+  expires_at: string;
+  salt_b64?: string | null;
+  kdf_m?: number | null;
+  kdf_t?: number | null;
+  kdf_p?: number | null;
+}
+
+export interface MasterKeyVerifierUpsertRequest {
+  verifier_version: number;
+  kdf_params: KDFParams;
+  salt_b64: string;
+  verifier_b64: string;
+  hint?: string | null;
+}
+
+export interface MasterKeyVerifyRequest {
+  challenge_id: string;
+  proof_b64: string;
+}
+
+export interface MasterKeyVerifyResponse {
+  valid: boolean;
+}
+
+// Crypto Identity
+export interface CryptoIdentityUpsertRequest {
+  identity_version: number;
+  signing_public_key_b64: string;
+  key_agreement_public_key_b64: string;
+  private_keys_wrapped_by_master: CipherEnvelope;
+  device_label: string;
+}
+
+// Prekeys
+export interface Prekey {
+  prekey_id: number;
+  public_key_b64: string;
+  signature_b64: string;
+}
+
+export interface UploadPrekeysRequest {
+  identity_version: number;
+  prekeys: Prekey[];
+}
+
+export interface UploadPrekeysResponse {
+  accepted: number;
+}
+
+export interface PrekeyStatusResponse {
+  remaining_one_time_prekeys: number;
+  last_uploaded_at?: string | null;
+}
+
+export interface ClaimPrekeyRequest {
+  user_id: string;
+}
+
+export interface ClaimPrekeyResponse {
+  user_id: string;
+  identity_version: number;
+  signing_public_key_b64: string;
+  key_agreement_public_key_b64: string;
+  one_time_prekey: Prekey;
+}
+
+// Entries
 export interface ApiEntrySummary {
   entry_id: string;
   title: string;
@@ -77,144 +208,395 @@ export interface ApiEntrySummary {
   updated_at: string;
 }
 
+export interface ListEntriesResponse {
+  entries: ApiEntrySummary[];
+  next_cursor?: string | null;
+}
+
 export interface ApiEntryDetail {
   entry_id: string;
   title: string;
   starred: boolean;
   occurred_on: string;
+  created_at: string;
+  updated_at: string;
   entry_key_wrapped_by_master: CipherEnvelope;
   payload_manifest_cipher: CipherEnvelope;
   payload_objects: {
     text_object_id: string;
     image_object_ids: string[];
   };
+}
+
+export interface CreateEntryRequest {
+  title: string;
+  starred: boolean;
+  occurred_on: string;
+  entry_key_wrapped_by_master: CipherEnvelope;
+  payload_manifest_cipher: CipherEnvelope;
+  payload_objects: { text_object_id: string; image_object_ids: string[] };
+}
+
+export interface CreateEntryResponse {
+  entry_id: string;
   created_at: string;
   updated_at: string;
 }
 
+export interface PatchEntryRequest {
+  title?: string | null;
+  starred?: boolean | null;
+  occurred_on?: string | null;
+}
+
+export interface ReplaceEntryPayloadRequest {
+  entry_key_wrapped_by_master: CipherEnvelope;
+  payload_manifest_cipher: CipherEnvelope;
+  payload_objects: { text_object_id: string; image_object_ids: string[] };
+}
+
+export interface ListEntriesParams {
+  from?: string | null;
+  to?: string | null;
+  starred?: boolean | null;
+  sort?: 'occurred_on_desc' | 'occurred_on_asc' | string;
+  limit?: number;
+}
+
+// Objects
+export interface PresignUploadItem {
+  kind: 'text_json' | 'image';
+  content_type: string;
+  byte_size: number;
+  checksum_sha256_b64: string;
+}
+
+export interface PresignUploadRequest {
+  purpose: 'entry_payload';
+  items: PresignUploadItem[];
+}
+
+export interface PresignedUploadObject {
+  object_id: string;
+  kind: 'text_json' | 'image';
+  method: 'PUT';
+  upload_url: string;
+  headers: Record<string, string>;
+  expires_at: string;
+}
+
+export interface PresignUploadResponse {
+  upload_batch_id: string;
+  objects: PresignedUploadObject[];
+}
+
+export interface CommitObjectItem {
+  object_id: string;
+}
+
+export interface CommitObjectsRequest {
+  upload_batch_id: string;
+  objects: CommitObjectItem[];
+}
+
+export interface PresignDownloadItem {
+  object_id: string;
+}
+
+export interface PresignDownloadRequest {
+  objects: PresignDownloadItem[];
+}
+
+export interface PresignedDownload {
+  object_id: string;
+  method: 'GET';
+  download_url: string;
+  expires_at: string;
+}
+
+export interface PresignDownloadResponse {
+  downloads: PresignedDownload[];
+}
+
+// Friends
+export interface FriendHandshakeMessage {
+  type: 'handshake-v1';
+  sender_identity_version: number;
+  sender_ephemeral_public_key_b64: string;
+  payload_cipher: CipherEnvelope;
+  signature_b64: string;
+}
+
+export interface UsingPrekey {
+  prekey_id: number;
+  recipient_identity_version: number;
+}
+
+export interface CreateFriendRequestRequest {
+  to_user_id: string;
+  using_prekey: UsingPrekey;
+  handshake_message: FriendHandshakeMessage;
+}
+
+export interface CreateFriendRequestResponse {
+  friend_request_id: string;
+  status: 'pending';
+  created_at: string;
+}
+
+export interface FriendRequestIncomingItem {
+  friend_request_id: string;
+  from_user: UserSummary;
+  status: 'pending' | 'active' | 'rejected' | 'cancelled';
+  created_at: string;
+}
+
+export interface ListIncomingFriendRequestsResponse {
+  requests: FriendRequestIncomingItem[];
+  next_cursor?: string | null;
+}
+
+export interface HandshakeMessageItem {
+  message_id: string;
+  direction: 'incoming' | 'outgoing';
+  handshake_message: FriendHandshakeMessage;
+  created_at: string;
+}
+
+export interface ListHandshakeMessagesResponse {
+  messages: HandshakeMessageItem[];
+  next_cursor?: string | null;
+}
+
+export interface FriendshipListItem {
+  friendship_id: string;
+  user: UserSummary;
+  created_at: string;
+}
+
+export interface SearchUsersRequest {
+  email: string;
+}
+
+export interface SearchUsersResponse {
+  users: UserSummary[];
+}
+
+export interface ListFriendsResponse {
+  friends: FriendshipListItem[];
+}
+
+// Shares
+export interface CreateShareRequest {
+  entry_id: string;
+  to_user_id: string;
+  entry_key_wrapped_for_recipient: CipherEnvelope;
+  note_cipher?: CipherEnvelope | null;
+}
+
+export interface CreateShareResponse {
+  share_id: string;
+  status: 'sent';
+  created_at: string;
+}
+
+export interface ShareIncomingListItem {
+  share_id: string;
+  from_user: UserSummary;
+  entry_id: string;
+  created_at: string;
+}
+
+export interface ListIncomingSharesResponse {
+  shares: ShareIncomingListItem[];
+  next_cursor?: string | null;
+}
+
+// Generic
+export interface StatusOk {
+  status: string;
+}
+
+// ---------------------------------------------------------------------------
+// API client
+// ---------------------------------------------------------------------------
+
 export const api = {
-  // Auth Challenge
-  getChallenge: async (): Promise<{ challenge_id: string; challenge_b64: string }> => {
-    return request('/me/master-key/challenge');
+  // ── Auth ────────────────────────────────────────────────────────────────
+
+  /** Get available OAuth providers and their auth URLs */
+  getOAuthProviders: async (): Promise<OAuthProvidersResponse> => {
+    return request('/auth/oauth/providers');
   },
 
-  verifyChallenge: async (challengeId: string, proofB64: string): Promise<{ valid: boolean }> => {
-    return request('/me/master-key/verify', {
+  /** Exchange OAuth code for JWT tokens */
+  oauthCallback: async (payload: OAuthCallbackRequest): Promise<OAuthCallbackResponse> => {
+    return request('/auth/oauth/callback', {
       method: 'POST',
-      body: JSON.stringify({ challenge_id: challengeId, proof_b64: proofB64 }),
+      body: JSON.stringify(payload),
     });
   },
 
-  // Set Verifier on setup
-  setVerifier: async (payload: {
-    verifier_version: number;
-    kdf_params: { name: string; m: number; t: number; p: number };
-    salt_b64: string;
-    verifier_b64: string;
-  }): Promise<{ status: string }> => {
+  /** Refresh access token */
+  refreshToken: async (payload: RefreshTokenRequest): Promise<RefreshTokenResponse> => {
+    return request('/auth/refresh', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Logout current session */
+  logout: async (): Promise<StatusOk> => {
+    return request('/auth/logout', {
+      method: 'POST',
+    });
+  },
+
+  // ── Me ──────────────────────────────────────────────────────────────────
+
+  /** Get current user profile */
+  getMe: async (): Promise<MeResponse> => {
+    return request('/me');
+  },
+
+  // ── Master Key ──────────────────────────────────────────────────────────
+
+  /** Get a challenge for master key verification */
+  getChallenge: async (): Promise<MasterKeyChallengeResponse> => {
+    return request('/me/master-key/challenge');
+  },
+
+  /** Verify a master key challenge proof */
+  verifyChallenge: async (challengeId: string, proofB64: string): Promise<MasterKeyVerifyResponse> => {
+    return request('/me/master-key/verify', {
+      method: 'POST',
+      body: JSON.stringify({ challenge_id: challengeId, proof_b64: proofB64 } satisfies MasterKeyVerifyRequest),
+    });
+  },
+
+  /** Set master key verifier (onboarding) */
+  setVerifier: async (payload: MasterKeyVerifierUpsertRequest): Promise<StatusOk> => {
     return request('/me/master-key/verifier', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  // Set Crypto Identity
-  setCryptoIdentity: async (payload: {
-    identity_version: number;
-    signing_public_key_b64: string;
-    key_agreement_public_key_b64: string;
-    private_keys_wrapped_by_master: CipherEnvelope;
-    device_label: string;
-  }): Promise<{ status: string }> => {
+  // ── Crypto Identity ────────────────────────────────────────────────────
+
+  /** Set crypto identity keys */
+  setCryptoIdentity: async (payload: CryptoIdentityUpsertRequest): Promise<StatusOk> => {
     return request('/me/crypto-identity', {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
   },
 
-  // Diaries Entries API
-  getEntries: async (): Promise<{ entries: ApiEntrySummary[] }> => {
-    return request('/entries');
+  // ── Prekeys ─────────────────────────────────────────────────────────────
+
+  /** Upload a batch of prekeys */
+  uploadPrekeys: async (payload: UploadPrekeysRequest): Promise<UploadPrekeysResponse> => {
+    return request('/me/prekeys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
   },
 
+  /** Get current prekey pool status */
+  getPrekeyStatus: async (): Promise<PrekeyStatusResponse> => {
+    return request('/me/prekeys/status');
+  },
+
+  /** Claim a one-time prekey for a user */
+  claimPrekey: async (userId: string): Promise<ClaimPrekeyResponse> => {
+    return request('/prekeys/claim', {
+      method: 'POST',
+      body: JSON.stringify({ user_id: userId } satisfies ClaimPrekeyRequest),
+    });
+  },
+
+  // ── Entries ─────────────────────────────────────────────────────────────
+
+  /** List entries with optional filters */
+  getEntries: async (params: ListEntriesParams = {}): Promise<ListEntriesResponse> => {
+    const searchParams = new URLSearchParams();
+    if (params.from) searchParams.set('from', params.from);
+    if (params.to) searchParams.set('to', params.to);
+    if (params.starred !== undefined && params.starred !== null) searchParams.set('starred', String(params.starred));
+    if (params.sort) searchParams.set('sort', params.sort);
+    if (params.limit) searchParams.set('limit', String(params.limit));
+    const qs = searchParams.toString();
+    return request(`/entries${qs ? `?${qs}` : ''}`);
+  },
+
+  /** Get a single entry by ID */
   getEntry: async (id: string): Promise<ApiEntryDetail> => {
     return request(`/entries/${id}`);
   },
 
-  createEntry: async (payload: {
-    title: string;
-    starred: boolean;
-    occurred_on: string;
-    entry_key_wrapped_by_master: CipherEnvelope;
-    payload_manifest_cipher: CipherEnvelope;
-    payload_objects: { text_object_id: string; image_object_ids: string[] };
-  }): Promise<{ entry_id: string }> => {
+  /** Create a new entry */
+  createEntry: async (payload: CreateEntryRequest): Promise<CreateEntryResponse> => {
     return request('/entries', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  updateEntry: async (id: string, payload: {
-    entry_key_wrapped_by_master: CipherEnvelope;
-    payload_manifest_cipher: CipherEnvelope;
-    payload_objects: { text_object_id: string; image_object_ids: string[] };
-  }): Promise<void> => {
+  /** Patch entry metadata (title, starred, occurred_on) */
+  patchEntry: async (id: string, payload: PatchEntryRequest): Promise<StatusOk> => {
+    return request(`/entries/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Replace entry payload (re-encrypt with new key) */
+  updateEntry: async (id: string, payload: ReplaceEntryPayloadRequest): Promise<StatusOk> => {
     return request(`/entries/${id}/payload`, {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
   },
 
-  deleteEntry: async (id: string): Promise<void> => {
+  /** Delete an entry */
+  deleteEntry: async (id: string): Promise<StatusOk> => {
     return request(`/entries/${id}`, {
       method: 'DELETE',
     });
   },
 
-  // S3 Presigned Upload & Commit
-  presignUpload: async (payload: {
-    purpose: string;
-    items: Array<{ kind: 'text_json' | 'image'; content_type: string; byte_size: number; checksum_sha256_b64: string }>;
-  }): Promise<{
-    upload_batch_id: string;
-    objects: Array<{
-      object_id: string;
-      kind: 'text_json' | 'image';
-      method: string;
-      upload_url: string;
-      headers: Record<string, string>;
-    }>;
-  }> => {
+  // ── Objects (S3 Presigned URLs) ─────────────────────────────────────────
+
+  /** Request presigned upload URLs for entry payload objects */
+  presignUpload: async (payload: PresignUploadRequest): Promise<PresignUploadResponse> => {
     return request('/objects/presign-upload', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  commitObjects: async (uploadBatchId: string, objectIds: string[]): Promise<void> => {
+  /** Commit successfully uploaded objects */
+  commitObjects: async (uploadBatchId: string, objectIds: string[]): Promise<StatusOk> => {
     return request('/objects/commit', {
       method: 'POST',
       body: JSON.stringify({
         upload_batch_id: uploadBatchId,
-        objects: objectIds.map(id => ({ object_id: id })),
-      }),
+        objects: objectIds.map((id) => ({ object_id: id })),
+      } satisfies CommitObjectsRequest),
     });
   },
 
-  // S3 Presigned Download URLs
-  presignDownload: async (objectIds: string[]): Promise<{
-    downloads: Array<{ object_id: string; method: string; download_url: string }>;
-  }> => {
+  /** Request presigned download URLs for objects */
+  presignDownload: async (objectIds: string[]): Promise<PresignDownloadResponse> => {
     return request('/objects/presign-download', {
       method: 'POST',
       body: JSON.stringify({
-        objects: objectIds.map(id => ({ object_id: id })),
-      }),
+        objects: objectIds.map((id) => ({ object_id: id })),
+      } satisfies PresignDownloadRequest),
     });
   },
 
-  // Direct upload bytes to S3 using PUT url
+  /** Direct upload bytes to S3 using a presigned PUT URL */
   uploadToS3: async (uploadUrl: string, headers: Record<string, string>, bytes: Uint8Array): Promise<void> => {
     const fetchHeaders = new Headers();
     Object.entries(headers).forEach(([k, v]) => {
@@ -239,42 +621,97 @@ export const api = {
     }
   },
 
-  // Friends & Prekey Sharing
-  getFriends: async (): Promise<{ friends: Array<{ friendship_id: string; user: { user_id: string; display_name: string; avatar_url?: string }; created_at: string }> }> => {
+  // ── Friends ─────────────────────────────────────────────────────────────
+
+  /** List friends */
+  getFriends: async (): Promise<ListFriendsResponse> => {
     return request('/friends');
   },
 
-  getIncomingRequests: async (): Promise<{ requests: Array<{ friend_request_id: string; from_user: { user_id: string; display_name: string }; status: string; created_at: string }> }> => {
-    return request('/friends/requests/incoming');
+  /** List incoming friend requests */
+  getIncomingRequests: async (limit?: number): Promise<ListIncomingFriendRequestsResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/friends/requests/incoming${qs}`);
   },
 
-  acceptRequest: async (requestId: string): Promise<void> => {
-    return request(`/friends/requests/${requestId}/accept`, {
+  /** Search users by email */
+  searchUsers: async (email: string): Promise<SearchUsersResponse> => {
+    return request('/friends/search', {
       method: 'POST',
+      body: JSON.stringify({ email }),
     });
   },
 
-  sendRequest: async (payload: {
-    to_user_id: string;
-    using_prekey: { prekey_id: number; recipient_identity_version: number };
-    handshake_message: any;
-  }): Promise<void> => {
+  /** Send a friend request */
+  sendRequest: async (payload: CreateFriendRequestRequest): Promise<CreateFriendRequestResponse> => {
     return request('/friends/requests', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  claimPrekey: async (userId: string): Promise<{
-    user_id: string;
-    identity_version: number;
-    signing_public_key_b64: string;
-    key_agreement_public_key_b64: string;
-    one_time_prekey: { prekey_id: number; public_key_b64: string; signature_b64: string };
-  }> => {
-    return request('/prekeys/claim', {
+  /** List handshake messages for a friend request */
+  getHandshakeMessages: async (
+    friendRequestId: string,
+    limit?: number,
+  ): Promise<ListHandshakeMessagesResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/friends/requests/${friendRequestId}/handshake-messages${qs}`);
+  },
+
+  /** Reject a friend request */
+  rejectRequest: async (requestId: string): Promise<StatusOk> => {
+    return request(`/friends/requests/${requestId}/reject`, {
       method: 'POST',
-      body: JSON.stringify({ user_id: userId }),
     });
+  },
+
+  /** Accept a friend request */
+  acceptRequest: async (requestId: string): Promise<StatusOk> => {
+    return request(`/friends/requests/${requestId}/accept`, {
+      method: 'POST',
+    });
+  },
+
+  /** Remove a friend */
+  removeFriend: async (friendshipId: string): Promise<StatusOk> => {
+    return request(`/friends/${friendshipId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // ── Shares ──────────────────────────────────────────────────────────────
+
+  /** Create a share (share an entry with a friend) */
+  createShare: async (payload: CreateShareRequest): Promise<CreateShareResponse> => {
+    return request('/shares', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** List incoming shares */
+  getIncomingShares: async (limit?: number): Promise<ListIncomingSharesResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/shares/incoming${qs}`);
+  },
+
+  // ── Health ──────────────────────────────────────────────────────────────
+
+  /** Health check */
+  healthCheck: async (): Promise<Record<string, never>> => {
+    const url = `${API_URL}/health`;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new Error(`Health check failed: ${response.status}`);
+      }
+      return await response.json();
+    } catch (err: any) {
+      if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
+        throw new ApiOfflineError();
+      }
+      throw err;
+    }
   },
 };

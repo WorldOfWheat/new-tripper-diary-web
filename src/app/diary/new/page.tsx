@@ -1,12 +1,15 @@
 "use client";
 
-import React, { Suspense, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { ArrowLeft, Upload, Star, Trash2, X } from "lucide-react";
+import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
+import { api, computeSha256Base64 } from "@/lib/api";
+import type { CipherEnvelope } from "@/lib/crypto/types";
+import { generateEntryKey, wrapEntryKey, encryptEntryPayload } from "@/lib/crypto/entries";
 
 const DRAFT_KEY = "tripper_diary_draft";
 
@@ -18,23 +21,109 @@ interface Draft {
     savedAt: string;
 }
 
+interface ImageFile {
+    name: string;
+    url: string;
+    file: File;
+}
+
+/** Encodes a string as UTF-8 bytes */
+function encodeUtf8(str: string): Uint8Array {
+    return new TextEncoder().encode(str);
+}
+
+const FALLBACK_KEY_STORAGE = "tripper_fallback_master_key";
+
+/** Gets a fallback "master key" (32 random bytes) when no real master key exists.
+ *  The key is stored in localStorage so it persists for reading later. */
+function getFallbackMasterKey(): Uint8Array {
+    if (typeof window !== "undefined") {
+        const stored = localStorage.getItem(FALLBACK_KEY_STORAGE);
+        if (stored) {
+            try {
+                const hex = stored;
+                const bytes = new Uint8Array(32);
+                for (let i = 0; i < 32; i++) {
+                    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+                }
+                return bytes;
+            } catch {
+                // corrupted, regenerate
+            }
+        }
+    }
+    const key = new Uint8Array(32);
+    crypto.getRandomValues(key);
+    // Store as hex in localStorage
+    if (typeof window !== "undefined") {
+        const hex = Array.from(key)
+            .map((b) => b.toString(16).padStart(2, "0"))
+            .join("");
+        localStorage.setItem(FALLBACK_KEY_STORAGE, hex);
+    }
+    return key;
+}
+
+/** Encrypts a Uint8Array payload with an entry key, returns the cipher envelope */
+async function encryptPayloadWithKey(
+    entryKey: Uint8Array,
+    payload: Uint8Array,
+): Promise<CipherEnvelope> {
+    return await encryptEntryPayload(entryKey, payload);
+}
+
+/** Generates a single entry key and wraps it with the given master/fallback key, returns both */
+async function createEntryKey(
+    masterKey: Uint8Array | null,
+): Promise<{ entryKey: Uint8Array; entryKeyWrapped: CipherEnvelope }> {
+    const entryKey = await generateEntryKey();
+    const effectiveKey = masterKey ?? getFallbackMasterKey();
+    const entryKeyWrapped = await wrapEntryKey(effectiveKey, entryKey);
+    return { entryKey, entryKeyWrapped };
+}
+
+/** Uploads a file to S3 via a presigned URL */
+async function uploadFileToS3(
+    presigned: { upload_url: string; headers: Record<string, string> },
+    bytes: Uint8Array,
+): Promise<void> {
+    const resp = await fetch(presigned.upload_url, {
+        method: "PUT",
+        headers: presigned.headers,
+        body: bytes as unknown as BodyInit,
+    });
+    if (!resp.ok) {
+        throw new Error(`S3 upload failed: ${resp.status}`);
+    }
+}
+
+/** Uploads a generated presigned manifest (treated as text_json) */
+async function uploadPresignedObject(
+    presigned: { upload_url: string; headers: Record<string, string> },
+    bytes: Uint8Array,
+): Promise<void> {
+    await uploadFileToS3(presigned, bytes);
+}
+
 function EditorContent() {
     const { t } = useTranslation();
     const router = useRouter();
     const { state } = useAuth();
+    const missingMasterKey = state.stage === "authenticated" && state.masterKey === null;
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const [title, setTitle] = useState("");
     const [content, setContent] = useState("");
     const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
     const [starred, setStarred] = useState(false);
-    const [images, setImages] = useState<{ name: string; url: string }[]>([]);
+    const [images, setImages] = useState<ImageFile[]>([]);
     const [saving, setSaving] = useState(false);
     const [draftSaved, setDraftSaved] = useState(false);
     const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
     const [clearConfirmOpen, setClearConfirmOpen] = useState(false);
     const [dragOver, setDragOver] = useState(false);
     const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
+    const [previewImage, setPreviewImage] = useState<string | null>(null);
 
     const hasContent = title.trim() || content.trim() || images.length > 0;
 
@@ -70,23 +159,110 @@ function EditorContent() {
     useEffect(() => {
         if (state.stage === "unauthenticated") {
             router.replace("/auth/login");
+        } else if (state.stage === "authenticated" && state.masterKey === null) {
+            router.replace("/auth/master-key");
         }
-    }, [state.stage, router]);
+    }, [state.stage, state, router]);
 
     const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
     const charCount = content.length;
 
-    const handleSave = async () => {
+    const handleSave = useCallback(async () => {
+        if (!title.trim() && !content.trim()) return;
+
+        const masterKey = state.stage === "authenticated" ? state.masterKey : null;
+
         setSaving(true);
         try {
+            // 1. Create ONE entry key shared by all payloads in this entry
+            const { entryKey, entryKeyWrapped } = await createEntryKey(masterKey);
+
+            // 2. Prepare presigned upload items
+            const textBytes = encodeUtf8(content);
+            const textChecksum = await computeSha256Base64(textBytes);
+
+            const presignItems: Array<{
+                kind: "text_json" | "image";
+                content_type: string;
+                byte_size: number;
+                checksum_sha256_b64: string;
+            }> = [
+                    {
+                        kind: "text_json",
+                        content_type: "application/octet-stream",
+                        byte_size: textBytes.byteLength,
+                        checksum_sha256_b64: textChecksum,
+                    },
+                ];
+
+            const imageBytesList: Uint8Array[] = [];
+            for (const img of images) {
+                const imgBytes = new Uint8Array(await img.file.arrayBuffer());
+                imageBytesList.push(imgBytes);
+                const imgChecksum = await computeSha256Base64(imgBytes);
+                presignItems.push({
+                    kind: "image",
+                    content_type: img.file.type || "image/png",
+                    byte_size: imgBytes.byteLength,
+                    checksum_sha256_b64: imgChecksum,
+                });
+            }
+
+            // 3. Get presigned upload URLs
+            const presignRes = await api.presignUpload({
+                purpose: "entry_payload",
+                items: presignItems,
+            });
+
+            const textPresigned = presignRes.objects[0];
+            const imagePresigned = presignRes.objects.slice(1);
+
+            // 4. Encrypt and upload text content using the shared entry key
+            const textCipher = await encryptPayloadWithKey(entryKey, textBytes);
+            await uploadPresignedObject(textPresigned, encodeUtf8(JSON.stringify(textCipher satisfies CipherEnvelope)));
+
+            // 5. Encrypt and upload images using the SAME entry key
+            const imageObjectIds: string[] = [];
+            for (let i = 0; i < images.length; i++) {
+                const imgCipher = await encryptPayloadWithKey(entryKey, imageBytesList[i]);
+                await uploadFileToS3(imagePresigned[i], encodeUtf8(JSON.stringify(imgCipher satisfies CipherEnvelope)));
+                imageObjectIds.push(imagePresigned[i].object_id);
+            }
+
+            // 6. Commit uploaded objects
+            const allObjectIds = [textPresigned.object_id, ...imageObjectIds];
+            await api.commitObjects(presignRes.upload_batch_id, allObjectIds);
+
+            // 7. Create manifest (encrypted with the SAME entry key)
+            const manifestPayload = encodeUtf8(JSON.stringify({
+                text_object_id: textPresigned.object_id,
+                image_object_ids: imageObjectIds,
+                content_type: "text/plain",
+                version: 1,
+            }));
+            const manifestCipher = await encryptPayloadWithKey(entryKey, manifestPayload);
+
+            // 8. Create entry on server
+            await api.createEntry({
+                title: title.trim() || "Untitled",
+                starred,
+                occurred_on: date,
+                entry_key_wrapped_by_master: entryKeyWrapped,
+                payload_manifest_cipher: manifestCipher,
+                payload_objects: {
+                    text_object_id: textPresigned.object_id,
+                    image_object_ids: imageObjectIds,
+                },
+            });
+
             localStorage.removeItem(DRAFT_KEY);
             router.push("/diary");
-        } catch {
-            // handle error
+        } catch (err) {
+            console.error("Save error:", err);
         } finally {
             setSaving(false);
         }
-    };
+    }, [title, content, date, starred, images, state, router]);
 
     const handleClear = () => {
         setTitle("");
@@ -140,7 +316,7 @@ function EditorContent() {
     const processImageFiles = (files: File[]) => {
         for (const file of files) {
             const url = URL.createObjectURL(file);
-            setImages((prev) => [...prev, { name: file.name, url }]);
+            setImages((prev) => [...prev, { name: file.name, url, file }]);
         }
     };
 
@@ -162,6 +338,24 @@ function EditorContent() {
         <div className="min-h-screen">
             {/* Header */}
             <div className="psychedelic-bg text-white py-6">
+
+                {/* Master Key Warning Banner */}
+                {missingMasterKey && (
+                    <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-3">
+                        <div className="bg-amber-500/20 border border-amber-400/30 rounded-xl p-3 flex items-start gap-3">
+                            <AlertTriangle className="h-5 w-5 text-amber-300 flex-shrink-0 mt-0.5" />
+                            <div>
+                                <p className="text-sm font-medium text-amber-200">{t("diary.new.banner.no_master_key")}</p>
+                                <button
+                                    onClick={() => router.push("/auth/master-key")}
+                                    className="text-sm text-amber-200 underline hover:no-underline mt-1"
+                                >
+                                    {t("diary.banner.set_master_key")}
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
                 <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center justify-between">
                         <button onClick={handleBack} className="flex items-center gap-2 text-white/70 hover:text-white transition-colors">
@@ -255,7 +449,12 @@ function EditorContent() {
                             {images.map((img, i) => (
                                 <div key={i} className="relative group rounded-xl overflow-hidden">
                                     {/* eslint-disable-next-line @next/next/no-img-element */}
-                                    <img src={img.url} alt={img.name} className="w-full h-32 object-cover" />
+                                    <img
+                                        src={img.url}
+                                        alt={img.name}
+                                        className="w-full h-32 object-cover cursor-pointer hover:opacity-80 transition-opacity"
+                                        onClick={() => setPreviewImage(img.url)}
+                                    />
                                     <button
                                         onClick={(e) => { e.stopPropagation(); removeImage(i); }}
                                         className="absolute top-2 right-2 p-1 bg-black/50 rounded-full text-white opacity-0 group-hover:opacity-100 transition-opacity"
@@ -310,6 +509,29 @@ function EditorContent() {
                 message={t("diary.editor.exit_confirm")}
                 confirmLabel={t("common.yes")}
             />
+
+            {/* Image Preview Overlay */}
+            {previewImage && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm"
+                    onClick={() => setPreviewImage(null)}
+                >
+                    <button
+                        onClick={() => setPreviewImage(null)}
+                        className="absolute top-4 right-4 p-2 text-white/70 hover:text-white bg-black/30 rounded-full transition-colors z-10"
+                        aria-label="Close preview"
+                    >
+                        <X className="h-6 w-6" />
+                    </button>
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                        src={previewImage}
+                        alt="Preview"
+                        className="max-w-[95vw] max-h-[95vh] object-contain rounded-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                    />
+                </div>
+            )}
         </div>
     );
 }

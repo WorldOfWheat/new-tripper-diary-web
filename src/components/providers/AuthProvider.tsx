@@ -14,7 +14,7 @@ export type AuthState =
     | { stage: "loading" }
     | { stage: "unauthenticated" }
     | { stage: "oauth_done"; jwt: string; needsMasterKeySetup: boolean; userId: string; displayName: string }
-    | { stage: "authenticated"; jwt: string; masterKey: Uint8Array; userId: string; displayName: string };
+    | { stage: "authenticated"; jwt: string; masterKey: Uint8Array | null; userId: string; displayName: string };
 
 export interface AuthContextValue {
     state: AuthState;
@@ -62,7 +62,7 @@ function clearSession() {
 async function checkMasterKeySetup(jwt: string): Promise<boolean> {
     try {
         const res = await fetch(
-            `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/v1/me/master-key/challenge`,
+            `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
             { headers: { Authorization: `Bearer ${jwt}` } }
         );
         return res.status === 404;
@@ -105,12 +105,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 displayName: stored.displayName,
             });
             checkMasterKeySetup(stored.jwt).then((needsSetup) => {
-                setState((prev) => {
-                    if (prev.stage === "oauth_done") {
-                        return { ...prev, needsMasterKeySetup: needsSetup };
-                    }
-                    return prev;
-                });
+                const { jwt, userId, displayName } = stored;
+                if (needsSetup) {
+                    // No master key verifier on server → user must set one up first
+                    setState({ stage: "oauth_done", jwt, needsMasterKeySetup: true, userId, displayName });
+                } else {
+                    // Verifier exists on server → go to authenticated with null master key
+                    // Pages will redirect to /auth/master-key to verify the password
+                    setState({ stage: "authenticated", jwt, masterKey: null, userId, displayName });
+                }
             });
         } else {
             setState({ stage: "unauthenticated" });
@@ -118,35 +121,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     /* ---------- OAuth ---------- */
-    const startOAuth = useCallback((provider: "google" | "github") => {
-        const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
-        window.location.href = `${apiUrl}/api/v1/auth/oauth/providers/${provider}/login`;
+    const startOAuth = useCallback(async (provider: "google" | "github") => {
+        try {
+            const providersRes = await api.getOAuthProviders();
+            const target = providersRes.providers.find((p) => p.provider === provider);
+            if (target) {
+                window.location.href = target.auth_url;
+            } else {
+                console.error(`OAuth provider "${provider}" not found in provider list`);
+            }
+        } catch (err) {
+            console.error("Failed to get OAuth providers:", err);
+        }
     }, []);
 
     const handleOAuthCallback = useCallback(async (provider: string, code: string) => {
         setState({ stage: "loading" });
         try {
-            const res = await fetch(
-                `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/v1/auth/oauth/callback`,
-                {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ provider, code, redirect_uri: window.location.origin + "/auth/login" }),
-                }
-            );
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({}));
-                throw new Error(err?.error?.message || `OAuth error: ${res.status}`);
-            }
-            const data = await res.json();
-            const jwt = data.access_token || data.token;
-            const userId = data.user_id || "me";
-            const displayName = data.display_name || "User";
+            const data = await api.oauthCallback({
+                provider: provider as "google" | "github",
+                code,
+                redirect_uri: window.location.origin + "/auth/login",
+            });
+
+            const jwt = data.access_token;
+            const userId = data.user?.user_id || "me";
+            const displayName = data.user?.display_name || "User";
 
             saveSession(jwt, userId, displayName);
             setApiTokenGlobal(jwt);
 
-            const needsSetup = await checkMasterKeySetup(jwt);
+            const needsSetup = data.onboarding_required ?? (await checkMasterKeySetup(jwt));
             setState({
                 stage: "oauth_done",
                 jwt,
@@ -163,7 +168,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     /* ---------- Master Key ---------- */
     const setupMasterPassword = useCallback(async (password: string) => {
         const current = stateRef.current;
-        if (current.stage !== "oauth_done") return;
+        const canSetup =
+            current.stage === "oauth_done" ||
+            (current.stage === "authenticated" && current.masterKey === null);
+        if (!canSetup) return;
         const { jwt, userId, displayName } = current;
         setState({ stage: "loading" });
         try {
@@ -172,7 +180,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await api.setVerifier({
                 verifier_version: 1,
                 kdf_params: {
-                    name: "Argon2id",
+                    name: "argon2id" as const,
                     m: kdfParams.memlimit,
                     t: kdfParams.opslimit,
                     p: 1,
@@ -208,13 +216,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 });
             }
 
-            await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080"}/api/v1/me/prekeys`, {
-                method: "POST",
-                headers: {
-                    "Content-Type": "application/json",
-                    Authorization: `Bearer ${jwt}`,
-                },
-                body: JSON.stringify({ prekeys: signedPrekeys }),
+            await api.uploadPrekeys({
+                identity_version: 1,
+                prekeys: signedPrekeys,
             });
 
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
@@ -226,12 +230,26 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const verifyMasterPassword = useCallback(async (password: string) => {
         const current = stateRef.current;
-        if (current.stage !== "oauth_done") return;
-        const { jwt, needsMasterKeySetup, userId, displayName } = current;
+        // Allow verify from both oauth_done (fresh login) and authenticated+null (page redirect)
+        const isValidStage =
+            current.stage === "oauth_done" ||
+            (current.stage === "authenticated" && current.masterKey === null);
+        if (!isValidStage) return;
+
+        const { jwt, userId, displayName } = current;
+        const needsMasterKeySetup = current.stage === "oauth_done" ? current.needsMasterKeySetup : false;
         setState({ stage: "loading" });
         try {
             const challenge = await api.getChallenge();
-            const { masterKey: mk } = await deriveMasterKey(password, {});
+
+            // Use the salt from the server (stored when master key was first set)
+            // so we derive the SAME master key, not a random new one
+            const kdfParams: { salt_b64?: string } = {};
+            if (challenge.salt_b64) {
+                kdfParams.salt_b64 = challenge.salt_b64;
+            }
+
+            const { masterKey: mk } = await deriveMasterKey(password, kdfParams);
             const proof = await signChallenge(mk, challenge.challenge_b64);
             const result = await api.verifyChallenge(challenge.challenge_id, proof);
 
@@ -242,7 +260,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
         } catch (err) {
             console.error("Master key verify error:", err);
-            setState({ stage: "oauth_done", jwt, needsMasterKeySetup, userId, displayName });
+            // Restore previous stage so the master-key page stays visible and shows the error
+            if (current.stage === "oauth_done") {
+                setState({ stage: "oauth_done", jwt, needsMasterKeySetup, userId, displayName });
+            } else {
+                setState({ stage: "authenticated", jwt, masterKey: null, userId, displayName });
+            }
+            throw err;
         }
     }, []);
 

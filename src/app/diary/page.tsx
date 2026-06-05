@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, Star, ArrowUpDown, BookOpen, Filter } from "lucide-react";
+import { Plus, Search, Star, ArrowUpDown, BookOpen, Filter, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -15,6 +15,7 @@ export default function DiaryListPage() {
     const { t } = useTranslation();
     const router = useRouter();
     const { state } = useAuth();
+    const missingMasterKey = state.stage === "authenticated" && state.masterKey === null;
     const [entries, setEntries] = useState<ApiEntrySummary[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -25,8 +26,10 @@ export default function DiaryListPage() {
     useEffect(() => {
         if (state.stage === "unauthenticated") {
             router.replace("/auth/login");
+        } else if (state.stage === "authenticated" && state.masterKey === null) {
+            router.replace("/auth/master-key");
         }
-    }, [state.stage, router]);
+    }, [state.stage, state, router]);
 
     useEffect(() => {
         if (state.stage !== "authenticated") return;
@@ -77,6 +80,24 @@ export default function DiaryListPage() {
                     <h1 className="text-3xl font-bold">{t("diary.title")}</h1>
                 </div>
             </div>
+
+            {/* Master Key Warning Banner */}
+            {missingMasterKey && (
+                <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8 -mb-4">
+                    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-2xl p-4 flex items-start gap-3">
+                        <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+                        <div className="flex-1">
+                            <p className="text-sm font-medium text-amber-800 dark:text-amber-300">{t("diary.banner.no_master_key")}</p>
+                            <button
+                                onClick={() => router.push("/auth/master-key")}
+                                className="text-sm text-amber-700 dark:text-amber-400 underline hover:no-underline mt-1"
+                            >
+                                {t("diary.banner.set_master_key")}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
                 {/* Toolbar */}

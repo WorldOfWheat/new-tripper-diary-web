@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { BookOpen, Users, Clock, Plus, UserPlus, Sparkles, Shield } from "lucide-react";
+import { BookOpen, Users, Clock, Plus, UserPlus, Sparkles, Shield, AlertTriangle } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -151,14 +151,36 @@ export default function HomePage() {
           </div>
         </div>
 
-        {/* Security note */}
-        <div className="bg-purple-50 dark:bg-purple-900/20 rounded-2xl p-6 flex items-start gap-4">
-          <Shield className="h-6 w-6 text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" />
-          <div>
-            <h3 className="font-semibold text-purple-800 dark:text-purple-300 mb-1">{t("about.feature.e2ee")}</h3>
-            <p className="text-sm text-purple-600 dark:text-purple-400">{t("about.feature.e2ee_desc")}</p>
+        {/* Master Key Warning Banner */}
+        {state.stage === "authenticated" && state.masterKey === null && (
+          <div className="mb-8 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-2xl p-6 flex items-start gap-4">
+            <AlertTriangle className="h-6 w-6 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+            <div>
+              <h3 className="font-semibold text-amber-800 dark:text-amber-300 mb-1">Master key not set</h3>
+              <p className="text-sm text-amber-600 dark:text-amber-400 mb-3">
+                Your diaries are not end-to-end encrypted without a master key. Set one up to protect your privacy.
+              </p>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => router.push("/auth/master-key")}
+              >
+                Set Master Key
+              </Button>
+            </div>
           </div>
-        </div>
+        )}
+
+        {/* Security note */}
+        {(!(state.stage === "authenticated") || state.masterKey !== null) && (
+          <div className="bg-purple-50 dark:bg-purple-900/20 rounded-2xl p-6 flex items-start gap-4">
+            <Shield className="h-6 w-6 text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" />
+            <div>
+              <h3 className="font-semibold text-purple-800 dark:text-purple-300 mb-1">{t("about.feature.e2ee")}</h3>
+              <p className="text-sm text-purple-600 dark:text-purple-400">{t("about.feature.e2ee_desc")}</p>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

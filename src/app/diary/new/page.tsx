@@ -1,8 +1,8 @@
 "use client";
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle } from "lucide-react";
+import { useRouter, useSearchParams } from "next/navigation";
+import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, Eye, EyeOff, Users, Globe } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -108,14 +108,18 @@ async function uploadPresignedObject(
 function EditorContent() {
     const { t } = useTranslation();
     const router = useRouter();
+    const searchParams = useSearchParams();
     const { state } = useAuth();
     const missingMasterKey = state.stage === "authenticated" && state.masterKey === null;
+    const editId = searchParams.get("edit");
+    const isEditing = !!editId;
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     const [title, setTitle] = useState("");
     const [content, setContent] = useState("");
     const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
     const [starred, setStarred] = useState(false);
+    const [visibility, setVisibility] = useState<'private' | 'friends' | 'public'>('private');
     const [images, setImages] = useState<ImageFile[]>([]);
     const [saving, setSaving] = useState(false);
     const [draftSaved, setDraftSaved] = useState(false);
@@ -124,11 +128,82 @@ function EditorContent() {
     const [dragOver, setDragOver] = useState(false);
     const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
+    const [loadingEntry, setLoadingEntry] = useState(false);
 
     const hasContent = title.trim() || content.trim() || images.length > 0;
 
-    // Load draft from localStorage
+    // Load existing entry for editing
+    const masterKey = state.stage === "authenticated" ? state.masterKey : null;
     useEffect(() => {
+        if (!editId || state.stage !== "authenticated") return;
+        const loadEntry = async () => {
+            setLoadingEntry(true);
+            try {
+                const entry = await api.getEntry(editId);
+                setTitle(entry.title);
+                setDate(entry.occurred_on?.slice(0, 10) || new Date().toISOString().slice(0, 10));
+                setStarred(entry.starred);
+                setVisibility((entry as any).visibility || "private");
+
+                // Try to decrypt and load content
+                if (masterKey && entry.entry_key_wrapped_by_master) {
+                    const sodium = await import("libsodium-wrappers-sumo");
+                    await sodium.ready;
+
+                    const { unwrapEntryKey, decryptEntryPayload } = await import("@/lib/crypto/entries");
+                    try {
+                        const entryKey = await unwrapEntryKey(masterKey!, entry.entry_key_wrapped_by_master as CipherEnvelope);
+                        const manifestDecrypted = await decryptEntryPayload(entryKey, entry.payload_manifest_cipher as CipherEnvelope);
+                        const manifest = JSON.parse(new TextDecoder().decode(manifestDecrypted));
+                        const textObjectId: string = manifest.text_object_id;
+
+                        const downloadRes = await api.presignDownload([textObjectId]);
+                        if (downloadRes.downloads.length > 0) {
+                            const textResp = await fetch(downloadRes.downloads[0].download_url);
+                            if (textResp.ok) {
+                                const textCipherEnvelope: CipherEnvelope = await textResp.json();
+                                const textDecrypted = await decryptEntryPayload(entryKey, textCipherEnvelope);
+                                setContent(new TextDecoder().decode(textDecrypted));
+                            }
+                        }
+
+                        // Load image thumbnails — skip adding to File[] since we can't re-upload them
+                        if (entry.payload_objects?.image_object_ids?.length) {
+                            try {
+                                const imgDownloadRes = await api.presignDownload(entry.payload_objects.image_object_ids);
+                                const urls: string[] = [];
+                                for (const download of imgDownloadRes.downloads) {
+                                    const imgResp = await fetch(download.download_url);
+                                    if (imgResp.ok) {
+                                        const imgCipherEnvelope: CipherEnvelope = await imgResp.json();
+                                        const imgDecrypted = await decryptEntryPayload(entryKey, imgCipherEnvelope);
+                                        const blob = new Blob([imgDecrypted as unknown as ArrayBuffer], { type: "image/png" });
+                                        urls.push(URL.createObjectURL(blob));
+                                    }
+                                }
+                                // Preview images loaded during editing are shown via imageUrls
+                                // but not added to images[] for re-upload
+                            } catch {
+                                // Images may not be available
+                            }
+                        }
+                    } catch {
+                        console.error("Failed to decrypt entry for editing");
+                    }
+                }
+            } catch (err) {
+                console.error("Failed to load entry for editing:", err);
+            } finally {
+                setLoadingEntry(false);
+            }
+        };
+        loadEntry();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editId, state.stage, masterKey]);
+
+    // Load draft from localStorage (only for new entries)
+    useEffect(() => {
+        if (isEditing) return;
         try {
             const stored = localStorage.getItem(DRAFT_KEY);
             if (stored) {
@@ -141,7 +216,7 @@ function EditorContent() {
         } catch {
             // corrupted draft, ignore
         }
-    }, []);
+    }, [isEditing]);
 
     // Auto-save draft to localStorage on changes
     useEffect(() => {
@@ -171,13 +246,11 @@ function EditorContent() {
         if (!title.trim() && !content.trim()) return;
 
         const masterKey = state.stage === "authenticated" ? state.masterKey : null;
+        const isPublic = visibility === "public";
 
         setSaving(true);
         try {
-            // 1. Create ONE entry key shared by all payloads in this entry
-            const { entryKey, entryKeyWrapped } = await createEntryKey(masterKey);
-
-            // 2. Prepare presigned upload items
+            // 1. Prepare text content for upload
             const textBytes = encodeUtf8(content);
             const textChecksum = await computeSha256Base64(textBytes);
 
@@ -208,7 +281,7 @@ function EditorContent() {
                 });
             }
 
-            // 3. Get presigned upload URLs
+            // 2. Get presigned upload URLs
             const presignRes = await api.presignUpload({
                 purpose: "entry_payload",
                 items: presignItems,
@@ -217,43 +290,115 @@ function EditorContent() {
             const textPresigned = presignRes.objects[0];
             const imagePresigned = presignRes.objects.slice(1);
 
-            // 4. Encrypt and upload text content using the shared entry key
-            const textCipher = await encryptPayloadWithKey(entryKey, textBytes);
-            await uploadPresignedObject(textPresigned, encodeUtf8(JSON.stringify(textCipher satisfies CipherEnvelope)));
-
-            // 5. Encrypt and upload images using the SAME entry key
+            let entryKey: Uint8Array | null = null;
+            let entryKeyWrapped: CipherEnvelope | undefined;
+            let manifestCipher: CipherEnvelope | undefined;
             const imageObjectIds: string[] = [];
-            for (let i = 0; i < images.length; i++) {
-                const imgCipher = await encryptPayloadWithKey(entryKey, imageBytesList[i]);
-                await uploadFileToS3(imagePresigned[i], encodeUtf8(JSON.stringify(imgCipher satisfies CipherEnvelope)));
-                imageObjectIds.push(imagePresigned[i].object_id);
+
+            if (isPublic) {
+                // Public entry: upload content as plain JSON (no encryption)
+                const publicPayload = JSON.stringify({ content });
+                await uploadPresignedObject(textPresigned, encodeUtf8(publicPayload));
+
+                for (let i = 0; i < images.length; i++) {
+                    await uploadFileToS3(imagePresigned[i], imageBytesList[i]);
+                    imageObjectIds.push(imagePresigned[i].object_id);
+                }
+            } else {
+                // Private/Friends entry: encrypt everything
+                const keyResult = await createEntryKey(masterKey);
+                entryKey = keyResult.entryKey;
+                entryKeyWrapped = keyResult.entryKeyWrapped;
+
+                const textCipher = await encryptPayloadWithKey(entryKey, textBytes);
+                await uploadPresignedObject(textPresigned, encodeUtf8(JSON.stringify(textCipher satisfies CipherEnvelope)));
+
+                for (let i = 0; i < images.length; i++) {
+                    const imgCipher = await encryptPayloadWithKey(entryKey, imageBytesList[i]);
+                    await uploadFileToS3(imagePresigned[i], encodeUtf8(JSON.stringify(imgCipher satisfies CipherEnvelope)));
+                    imageObjectIds.push(imagePresigned[i].object_id);
+                }
+
+                const manifestPayload = encodeUtf8(JSON.stringify({
+                    text_object_id: textPresigned.object_id,
+                    image_object_ids: imageObjectIds,
+                    content_type: "text/plain",
+                    version: 1,
+                }));
+                manifestCipher = await encryptPayloadWithKey(entryKey, manifestPayload);
             }
 
-            // 6. Commit uploaded objects
+            // 3. Commit uploaded objects
             const allObjectIds = [textPresigned.object_id, ...imageObjectIds];
             await api.commitObjects(presignRes.upload_batch_id, allObjectIds);
 
-            // 7. Create manifest (encrypted with the SAME entry key)
-            const manifestPayload = encodeUtf8(JSON.stringify({
-                text_object_id: textPresigned.object_id,
-                image_object_ids: imageObjectIds,
-                content_type: "text/plain",
-                version: 1,
-            }));
-            const manifestCipher = await encryptPayloadWithKey(entryKey, manifestPayload);
-
-            // 8. Create entry on server
-            await api.createEntry({
+            // 4. Create or update entry on server
+            const entryPayload = {
                 title: title.trim() || "Untitled",
                 starred,
                 occurred_on: date,
-                entry_key_wrapped_by_master: entryKeyWrapped,
-                payload_manifest_cipher: manifestCipher,
+                visibility,
+                entry_key_wrapped_by_master: entryKeyWrapped ?? null,
+                payload_manifest_cipher: manifestCipher ?? null,
                 payload_objects: {
                     text_object_id: textPresigned.object_id,
                     image_object_ids: imageObjectIds,
                 },
-            });
+            };
+
+            let createdEntryId: string | undefined;
+
+            if (editId) {
+                // Update metadata (visibility, title, etc.)
+                await api.patchEntry(editId, {
+                    title: entryPayload.title,
+                    starred: entryPayload.starred,
+                    occurred_on: entryPayload.occurred_on,
+                    visibility: entryPayload.visibility,
+                });
+
+                // If the entry is encrypted (non-public), update the payload references
+                // so the server points to the newly uploaded encrypted objects and new entry key
+                if (entryPayload.entry_key_wrapped_by_master) {
+                    await api.updateEntry(editId, {
+                        entry_key_wrapped_by_master: entryPayload.entry_key_wrapped_by_master,
+                        payload_manifest_cipher: entryPayload.payload_manifest_cipher!,
+                        payload_objects: entryPayload.payload_objects,
+                    });
+                }
+
+                createdEntryId = editId;
+            } else {
+                const createRes = await api.createEntry(entryPayload);
+                createdEntryId = createRes.entry_id;
+            }
+
+            // Auto-share with friends when visibility is "friends"
+            const shouldShare = visibility === "friends" && createdEntryId && entryKey !== null;
+            if (shouldShare) {
+                const ek: Uint8Array = entryKey!;
+                try {
+                    const friendsRes = await api.getFriends();
+                    const friends = friendsRes.friends || [];
+                    for (const friend of friends) {
+                        try {
+                            const { encryptEntryKeyForFriend } = await import("@/lib/crypto/friends");
+                            const wrappedForFriend = await encryptEntryKeyForFriend(friend.user.user_id, ek);
+                            if (wrappedForFriend) {
+                                await api.createShare({
+                                    entry_id: createdEntryId,
+                                    to_user_id: friend.user.user_id,
+                                    entry_key_wrapped_for_recipient: wrappedForFriend,
+                                });
+                            }
+                        } catch (err) {
+                            console.warn(`Failed to share with friend ${friend.user.display_name}:`, err);
+                        }
+                    }
+                } catch {
+                    console.warn("Failed to auto-share entry with friends");
+                }
+            }
 
             localStorage.removeItem(DRAFT_KEY);
             router.push("/diary");
@@ -262,7 +407,7 @@ function EditorContent() {
         } finally {
             setSaving(false);
         }
-    }, [title, content, date, starred, images, state, router]);
+    }, [title, content, date, starred, visibility, images, state, router, editId]);
 
     const handleClear = () => {
         setTitle("");
@@ -409,10 +554,66 @@ function EditorContent() {
                     aria-label={t("diary.editor.content")}
                 />
 
-                <div className="flex items-center gap-4 text-sm text-zinc-400 dark:text-zinc-500 mb-8">
+                <div className="flex items-center gap-4 text-sm text-zinc-400 dark:text-zinc-500 mb-6">
                     <span>{t("diary.editor.word_count", { count: wordCount })}</span>
                     <span className="text-zinc-300 dark:text-zinc-600">|</span>
                     <span>{charCount} chars</span>
+                </div>
+
+                {/* Visibility Selector */}
+                <div className="mb-6">
+                    <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">Visibility</h3>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setVisibility("private")}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${visibility === "private"
+                                ? "bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 ring-2 ring-purple-400"
+                                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                                }`}
+                        >
+                            <EyeOff className="h-4 w-4" />
+                            Private
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setVisibility("friends")}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${visibility === "friends"
+                                ? "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300 ring-2 ring-green-400"
+                                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                                }`}
+                        >
+                            <Users className="h-4 w-4" />
+                            Friends
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => setVisibility("public")}
+                            className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${visibility === "public"
+                                ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 ring-2 ring-amber-400"
+                                : "bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                                }`}
+                        >
+                            <Globe className="h-4 w-4" />
+                            Public
+                        </button>
+                    </div>
+                    {visibility === "public" && (
+                        <div className="mt-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-xl p-3 flex items-start gap-2">
+                            <AlertTriangle className="h-4 w-4 text-amber-500 flex-shrink-0 mt-0.5" />
+                            <p className="text-xs text-amber-700 dark:text-amber-400">
+                                Public entries will not be encrypted. Anyone can view them.
+                            </p>
+                        </div>
+                    )}
+                    {visibility === "friends" && (
+                        <div className="mt-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700/30 rounded-xl p-3 flex items-start gap-2">
+                            <Users className="h-4 w-4 text-green-500 flex-shrink-0 mt-0.5" />
+                            <p className="text-xs text-green-700 dark:text-green-400">
+                                Visible to your friends. Will be encrypted.
+                            </p>
+                        </div>
+                    )}
                 </div>
 
                 <div className="mb-8">

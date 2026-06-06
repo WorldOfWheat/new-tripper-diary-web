@@ -1,0 +1,212 @@
+import JSZip from "jszip";
+import { api } from "./api";
+import type { CipherEnvelope } from "./crypto/types";
+import { unwrapEntryKey, decryptEntryPayload } from "./crypto/entries";
+import type { ApiEntrySummary } from "./api";
+
+export interface ExportProgress {
+    current: number;
+    total: number;
+    message: string;
+}
+
+export type OnProgress = (progress: ExportProgress) => void;
+
+/**
+ * Fetches ALL entries for the current user via cursor-based pagination.
+ * The server only returns the authenticated user's own entries, so
+ * friends' entries are excluded automatically.
+ */
+async function fetchAllOwnEntries(): Promise<ApiEntrySummary[]> {
+    const allEntries: ApiEntrySummary[] = [];
+    let cursor: string | null = null;
+    const PAGE_SIZE = 100;
+
+    for (let page = 0; ; page++) {
+        const res = await api.getEntries({
+            limit: PAGE_SIZE,
+            sort: "occurred_on_desc",
+            cursor,
+        });
+        const batch = res.entries || [];
+        allEntries.push(...batch);
+
+        // If fewer entries returned than page size, we're done
+        if (batch.length < PAGE_SIZE) break;
+
+        cursor = res.next_cursor ?? null;
+        if (!cursor) break;
+    }
+
+    return allEntries;
+}
+
+/**
+ * Exports all of the current user's diary entries as a ZIP archive containing:
+ * - Each entry's text as a .txt file
+ * - Each entry's images as original-image files
+ *
+ * Returns a Blob of the generated ZIP file.
+ */
+export async function exportAllEntriesAsZip(
+    masterKey: Uint8Array | null,
+    onProgress?: OnProgress,
+): Promise<Blob> {
+    // 1. Fetch ALL entry summaries via cursor-based pagination
+    onProgress?.({ current: 0, total: 0, message: "Fetching entries..." });
+    const entries = await fetchAllOwnEntries();
+
+    if (entries.length === 0) {
+        throw new Error("No entries to export");
+    }
+
+    const zip = new JSZip();
+    let processed = 0;
+    const total = entries.length;
+
+    for (const summary of entries) {
+        processed++;
+        onProgress?.({
+            current: processed,
+            total,
+            message: `Processing: ${summary.title || "Untitled"} (${processed}/${total})`,
+        });
+
+        // 2. Fetch full detail for each entry
+        const entry = await api.getEntry(summary.entry_id);
+
+        // Compute a safe filename slug from the title
+        const dateStr = (entry.occurred_on || entry.created_at).slice(0, 10);
+        const titleSlug = sanitizeFilename(summary.title || "Untitled");
+        const entryFolder = zip.folder(`${dateStr}_${titleSlug}_${summary.entry_id.slice(0, 8)}`);
+        if (!entryFolder) continue;
+
+        // 3. Try to decrypt the entry content
+        let entryKey: Uint8Array | null = null;
+        const isEncrypted = entry.entry_key_wrapped_by_master != null;
+        const hasManifest = entry.payload_manifest_cipher != null;
+
+        if (isEncrypted && hasManifest && masterKey) {
+            try {
+                entryKey = await unwrapEntryKey(masterKey, entry.entry_key_wrapped_by_master as CipherEnvelope);
+            } catch {
+                // Master key didn't work – try friend decryption
+                try {
+                    const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
+                    const ownerId = (entry as any).owner?.user_id || (entry as any).user_id;
+                    if (ownerId) {
+                        entryKey = await decryptEntryKeyFromFriend(
+                            ownerId,
+                            entry.entry_key_wrapped_by_master as CipherEnvelope,
+                        );
+                    }
+                } catch {
+                    // Friend decryption also failed
+                }
+            }
+        }
+
+        // 4. Extract / decrypt text content
+        if (entryKey && hasManifest) {
+            try {
+                const manifestDecrypted = await decryptEntryPayload(
+                    entryKey,
+                    entry.payload_manifest_cipher as CipherEnvelope,
+                );
+                const manifest = JSON.parse(new TextDecoder().decode(manifestDecrypted));
+                const textObjectId: string = manifest.text_object_id;
+
+                const downloadRes = await api.presignDownload([textObjectId]);
+                if (downloadRes.downloads.length > 0) {
+                    const textResp = await fetch(downloadRes.downloads[0].download_url);
+                    if (textResp.ok) {
+                        const textCipherEnvelope: CipherEnvelope = await textResp.json();
+                        const textDecrypted = await decryptEntryPayload(entryKey, textCipherEnvelope);
+                        const textContent = new TextDecoder().decode(textDecrypted);
+                        entryFolder.file("content.txt", textContent, { unixPermissions: "644" });
+                    }
+                }
+            } catch (err) {
+                console.error(`Failed to decrypt text for entry ${summary.entry_id}:`, err);
+                entryFolder.file("content.txt", "[Decryption failed]", { unixPermissions: "644" });
+            }
+        } else if (entry.payload_objects?.text_object_id) {
+            // Public/unencrypted entry
+            try {
+                const downloadRes = await api.presignDownload([entry.payload_objects.text_object_id]);
+                if (downloadRes.downloads.length > 0) {
+                    const textResp = await fetch(downloadRes.downloads[0].download_url);
+                    if (textResp.ok) {
+                        const textJson = await textResp.json();
+                        const textContent = textJson.content || textJson.ciphertext_b64 || JSON.stringify(textJson);
+                        entryFolder.file("content.txt", textContent, { unixPermissions: "644" });
+                    }
+                }
+            } catch (err) {
+                console.error(`Failed to load text for public entry ${summary.entry_id}:`, err);
+                entryFolder.file("content.txt", "[Failed to load content]", { unixPermissions: "644" });
+            }
+        } else {
+            entryFolder.file("content.txt", "[No content]", { unixPermissions: "644" });
+        }
+
+        // 5. Extract / decrypt images
+        const imageIds = entry.payload_objects?.image_object_ids || [];
+        if (imageIds.length > 0) {
+            try {
+                const imageDownloadRes = await api.presignDownload(imageIds);
+                for (let i = 0; i < imageDownloadRes.downloads.length; i++) {
+                    const download = imageDownloadRes.downloads[i];
+                    const imgResp = await fetch(download.download_url);
+                    if (imgResp.ok) {
+                        let imageBytes: Uint8Array;
+                        if (entryKey) {
+                            const imgCipherEnvelope: CipherEnvelope = await imgResp.json();
+                            const decrypted = await decryptEntryPayload(entryKey, imgCipherEnvelope);
+                            imageBytes = new Uint8Array(decrypted);
+                        } else {
+                            const blob = await imgResp.blob();
+                            imageBytes = new Uint8Array(await blob.arrayBuffer());
+                        }
+
+                        // Detect extension from the content type, or use .png as fallback
+                        const contentType = download.download_url.includes(".jpg") ? "jpg" : "png";
+                        entryFolder.file(`image_${i + 1}.${contentType}`, imageBytes, {
+                            unixPermissions: "644",
+                        });
+                    }
+                }
+            } catch (err) {
+                console.error(`Failed to load images for entry ${summary.entry_id}:`, err);
+            }
+        }
+    }
+
+    // 6. Generate the ZIP blob
+    onProgress?.({ current: total, total, message: "Generating ZIP archive..." });
+    const blob = await zip.generateAsync({ type: "blob" });
+    return blob;
+}
+
+/**
+ * Triggers a browser download of a Blob.
+ */
+export function downloadBlob(blob: Blob, filename: string): void {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+}
+
+function sanitizeFilename(name: string): string {
+    return name
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, "_")
+        .replace(/\s+/g, "_")
+        .replace(/_+/g, "_")
+        .replace(/^_|_$/g, "")
+        .slice(0, 64) || "untitled";
+}

@@ -28,6 +28,7 @@ export default function DiaryViewPage() {
     const [decryptedContent, setDecryptedContent] = useState<string | null>(null);
     const [decrypting, setDecrypting] = useState(false);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
+    const [isOwnEntry, setIsOwnEntry] = useState(true);
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -64,36 +65,58 @@ export default function DiaryViewPage() {
                     }
                 }
 
-                // Try to decrypt content if master key is available
-                if (state.masterKey) {
+                // Check if this entry is encrypted (has encryption data)
+                const isEncrypted = data.entry_key_wrapped_by_master != null;
+                const hasManifest = data.payload_manifest_cipher != null;
+
+                // Determine if this is our own entry or a friend's entry
+                const ownerId = (data as any).owner?.user_id || (data as any).user_id;
+                const isOwnEntry = ownerId === state.userId;
+                setIsOwnEntry(isOwnEntry);
+
+                if (isEncrypted && hasManifest && state.masterKey) {
                     setDecrypting(true);
                     try {
-                        // Try real master key first, then fallback
                         let entryKey: Uint8Array | null = null;
-                        try {
-                            entryKey = await unwrapEntryKey(state.masterKey, data.entry_key_wrapped_by_master);
-                        } catch {
-                            // Real master key failed, try fallback
-                            const fallbackKey = loadFallbackKey();
-                            if (fallbackKey) {
-                                try {
-                                    entryKey = await unwrapEntryKey(fallbackKey, data.entry_key_wrapped_by_master);
-                                } catch {
-                                    // Both failed
+
+                        // 1. For own entries: unwrap with our master key
+                        if (isOwnEntry) {
+                            try {
+                                entryKey = await unwrapEntryKey(state.masterKey, data.entry_key_wrapped_by_master as CipherEnvelope);
+                            } catch {
+                                const fallbackKey = loadFallbackKey();
+                                if (fallbackKey) {
+                                    entryKey = await unwrapEntryKey(fallbackKey, data.entry_key_wrapped_by_master as CipherEnvelope).catch(() => null);
                                 }
                             }
                         }
 
-                        if (!entryKey) {
-                            throw new Error("Failed to unwrap entry key with any available key");
+                        // 2. For friends' entries: use share-key + shared secret
+                        if (!entryKey && !isOwnEntry && ownerId) {
+                            try {
+                                const shareKeyRes = await api.getEntryShareKey(id);
+                                if (shareKeyRes?.entry_key_wrapped_for_recipient) {
+                                    const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
+                                    entryKey = await decryptEntryKeyFromFriend(ownerId, shareKeyRes.entry_key_wrapped_for_recipient as CipherEnvelope);
+                                }
+                            } catch {
+                                console.warn("Could not decrypt shared entry");
+                            }
                         }
 
-                        // 2. Decrypt the payload manifest to get object IDs
-                        const manifestDecrypted = await decryptEntryPayload(entryKey, data.payload_manifest_cipher);
+                        if (!entryKey) {
+                            // Cannot decrypt: no share key or shared secret available
+                            setDecryptedContent("🔒 This entry is encrypted. Only the owner can decrypt it with their master key.");
+                            setDecrypting(false);
+                            return;
+                        }
+
+                        // Decrypt the payload manifest to get object IDs
+                        const manifestDecrypted = await decryptEntryPayload(entryKey, data.payload_manifest_cipher as CipherEnvelope);
                         const manifest = JSON.parse(new TextDecoder().decode(manifestDecrypted));
                         const textObjectId: string = manifest.text_object_id;
 
-                        // 3. Download and decrypt the text content
+                        // Download and decrypt the text content
                         const downloadRes = await api.presignDownload([textObjectId]);
                         if (downloadRes.downloads.length > 0) {
                             const textResp = await fetch(downloadRes.downloads[0].download_url);
@@ -104,11 +127,10 @@ export default function DiaryViewPage() {
                             }
                         }
 
-                        // 4. Load image URLs
+                        // Decrypt and load image URLs
                         if (data.payload_objects?.image_object_ids?.length) {
                             try {
                                 const imageDownloadRes = await api.presignDownload(data.payload_objects.image_object_ids);
-                                // Decrypt each image and create object URLs
                                 const urls: string[] = [];
                                 for (const download of imageDownloadRes.downloads) {
                                     const imgResp = await fetch(download.download_url);
@@ -126,19 +148,41 @@ export default function DiaryViewPage() {
                         }
                     } catch (decryptErr) {
                         console.error("Decryption error:", decryptErr);
-                        setDecryptedContent("⚠ " + t("diary.view.decrypt_failed_desc"));
+                        setDecryptedContent("⚠ This entry is encrypted. Only the owner can decrypt it with their master key.");
                     } finally {
                         setDecrypting(false);
                     }
+                } else if (isEncrypted) {
+                    // Entry is encrypted but we can't decrypt it (not our key)
+                    setDecryptedContent("🔒 This entry is encrypted. You need the owner's master key to view it.");
                 } else {
-                    // Load images without decryption (will show as encrypted placeholders)
-                    if (data.payload_objects?.image_object_ids?.length) {
-                        try {
-                            const downloadRes = await api.presignDownload(data.payload_objects.image_object_ids);
-                            setImageUrls(downloadRes.downloads.map((d) => d.download_url));
-                        } catch {
-                            // Images may not be available
+                    // Public/unencrypted entry — content stored as plain JSON
+                    setDecrypting(true);
+                    try {
+                        const textObjectId: string = data.payload_objects?.text_object_id;
+                        if (textObjectId) {
+                            const downloadRes = await api.presignDownload([textObjectId]);
+                            if (downloadRes.downloads.length > 0) {
+                                const textResp = await fetch(downloadRes.downloads[0].download_url);
+                                if (textResp.ok) {
+                                    const textJson = await textResp.json();
+                                    setDecryptedContent(textJson.content || textJson.ciphertext_b64 || JSON.stringify(textJson));
+                                }
+                            }
                         }
+
+                        if (data.payload_objects?.image_object_ids?.length) {
+                            try {
+                                const downloadRes = await api.presignDownload(data.payload_objects.image_object_ids);
+                                setImageUrls(downloadRes.downloads.map((d) => d.download_url));
+                            } catch {
+                                // Images may not be available
+                            }
+                        }
+                    } catch (err) {
+                        console.error("Failed to load public entry:", err);
+                    } finally {
+                        setDecrypting(false);
                     }
                 }
             } catch (err) {
@@ -227,24 +271,26 @@ export default function DiaryViewPage() {
                                     {new Date(entry.occurred_on || entry.created_at).toLocaleDateString()}
                                 </div>
                             </div>
-                            <div className="flex items-center gap-2">
-                                <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => router.push(`/diary/new?edit=${id}`)}
-                                    leftIcon={<Edit3 className="h-4 w-4" />}
-                                >
-                                    {t("diary.view.edit")}
-                                </Button>
-                                <Button
-                                    variant="danger"
-                                    size="sm"
-                                    onClick={() => setDeleteOpen(true)}
-                                    leftIcon={<Trash2 className="h-4 w-4" />}
-                                >
-                                    {t("diary.view.delete")}
-                                </Button>
-                            </div>
+                            {isOwnEntry && (
+                                <div className="flex items-center gap-2">
+                                    <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() => router.push(`/diary/new?edit=${id}`)}
+                                        leftIcon={<Edit3 className="h-4 w-4" />}
+                                    >
+                                        {t("diary.view.edit")}
+                                    </Button>
+                                    <Button
+                                        variant="danger"
+                                        size="sm"
+                                        onClick={() => setDeleteOpen(true)}
+                                        leftIcon={<Trash2 className="h-4 w-4" />}
+                                    >
+                                        {t("diary.view.delete")}
+                                    </Button>
+                                </div>
+                            )}
                         </div>
 
                         {/* Title */}

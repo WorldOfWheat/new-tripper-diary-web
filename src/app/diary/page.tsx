@@ -1,12 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, Star, ArrowUpDown, BookOpen, Filter, AlertTriangle } from "lucide-react";
+import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Loader2 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { api, ApiEntrySummary } from "@/lib/api";
+import { exportAllEntriesAsZip, downloadBlob } from "@/lib/exportArchive";
+import type { ExportProgress } from "@/lib/exportArchive";
 
 type FilterMode = "all" | "starred";
 type SortMode = "date_desc" | "date_asc";
@@ -22,6 +24,10 @@ export default function DiaryListPage() {
     const [filter, setFilter] = useState<FilterMode>("all");
     const [sort, setSort] = useState<SortMode>("date_desc");
     const [search, setSearch] = useState("");
+    const [exporting, setExporting] = useState(false);
+    const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
+    const [exportStatus, setExportStatus] = useState<"idle" | "progress" | "success" | "error">("idle");
+    const [exportError, setExportError] = useState<string | null>(null);
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -65,6 +71,30 @@ export default function DiaryListPage() {
         return result;
     }, [entries, filter, search, sort]);
 
+    const handleExportAll = useCallback(async () => {
+        setExporting(true);
+        setExportError(null);
+        setExportStatus("progress");
+        setExportProgress({ current: 0, total: 0, message: t("diary.export_fetching") });
+        const mk = state.stage === "authenticated" ? (state as any).masterKey : null;
+        try {
+            const blob = await exportAllEntriesAsZip(
+                mk as Uint8Array | null,
+                (progress) => setExportProgress({ ...progress }),
+            );
+            const now = new Date();
+            const dateStr = now.toISOString().slice(0, 10);
+            downloadBlob(blob, `tripper-diary-export-${dateStr}.zip`);
+            setExportStatus("success");
+        } catch (err) {
+            const message = err instanceof Error ? err.message : "Unknown error";
+            setExportError(message);
+            setExportStatus("error");
+        } finally {
+            setExporting(false);
+        }
+    }, [state.stage, t]);
+
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
             <div className="flex flex-1 items-center justify-center min-h-screen">
@@ -101,7 +131,8 @@ export default function DiaryListPage() {
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
                 {/* Toolbar */}
-                <div className="flex flex-col sm:flex-row gap-4 mb-8">
+                <div className="flex flex-col gap-4 mb-8">
+                    {/* Search row */}
                     <div className="relative flex-1">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
                         <input
@@ -113,41 +144,123 @@ export default function DiaryListPage() {
                             aria-label={t("diary.search")}
                         />
                     </div>
-                    <div className="flex gap-2">
-                        <Button
-                            variant={filter === "all" ? "primary" : "ghost"}
-                            size="sm"
-                            onClick={() => setFilter("all")}
-                            leftIcon={<BookOpen className="h-4 w-4" />}
-                        >
-                            {t("diary.filter.all")}
-                        </Button>
-                        <Button
-                            variant={filter === "starred" ? "primary" : "ghost"}
-                            size="sm"
-                            onClick={() => setFilter(filter === "starred" ? "all" : "starred")}
-                            leftIcon={<Star className={`h-4 w-4 ${filter === "starred" ? "fill-current" : ""}`} />}
-                        >
-                            {t("diary.filter.starred")}
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => setSort(sort === "date_desc" ? "date_asc" : "date_desc")}
-                            leftIcon={<ArrowUpDown className="h-4 w-4" />}
-                        >
-                            {sort === "date_desc" ? t("diary.filter.date_desc") : t("diary.filter.date_asc")}
-                        </Button>
-                        <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => router.push("/diary/new")}
-                            leftIcon={<Plus className="h-4 w-4" />}
-                        >
-                            {t("diary.new")}
-                        </Button>
+                    {/* Actions row: filter + sort + actions */}
+                    <div className="flex flex-wrap items-center gap-2">
+                        {/* Filter group */}
+                        <div className="flex items-center gap-1">
+                            <Button
+                                variant={filter === "all" ? "primary" : "ghost"}
+                                size="sm"
+                                onClick={() => setFilter("all")}
+                                leftIcon={<BookOpen className="h-4 w-4" />}
+                            >
+                                {t("diary.filter.all")}
+                            </Button>
+                            <Button
+                                variant={filter === "starred" ? "primary" : "ghost"}
+                                size="sm"
+                                onClick={() => setFilter(filter === "starred" ? "all" : "starred")}
+                                leftIcon={<Star className={`h-4 w-4 ${filter === "starred" ? "fill-current" : ""}`} />}
+                            >
+                                {t("diary.filter.starred")}
+                            </Button>
+                            <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => setSort(sort === "date_desc" ? "date_asc" : "date_desc")}
+                                leftIcon={<ArrowUpDown className="h-4 w-4" />}
+                            >
+                                {sort === "date_desc" ? t("diary.filter.date_desc") : t("diary.filter.date_asc")}
+                            </Button>
+                        </div>
+                        {/* Separator on larger screens */}
+                        <div className="hidden sm:block w-px h-6 bg-zinc-200 dark:bg-zinc-700 mx-1" />
+                        {/* Action buttons group */}
+                        <div className="flex items-center gap-2 flex-1 justify-start sm:justify-end">
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => router.push("/diary/new")}
+                                leftIcon={<Plus className="h-4 w-4" />}
+                            >
+                                {t("diary.new")}
+                            </Button>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={handleExportAll}
+                                disabled={exporting || entries.length === 0}
+                                leftIcon={exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                            >
+                                {t("diary.export_all")}
+                            </Button>
+                        </div>
                     </div>
                 </div>
+
+                {/* Export Progress Modal */}
+                {exportStatus !== "idle" && (
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+                        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-8 max-w-md w-full mx-4 shadow-2xl psychedelic-border">
+                            {exportStatus === "progress" && (
+                                <div className="text-center">
+                                    <Loader2 className="h-12 w-12 animate-spin text-purple-500 mx-auto mb-4" />
+                                    <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-2">
+                                        {t("diary.export_progress", {
+                                            current: exportProgress?.current ?? 0,
+                                            total: exportProgress?.total ?? 0,
+                                        })}
+                                    </h3>
+                                    {exportProgress && (
+                                        <>
+                                            <div className="w-full bg-zinc-200 dark:bg-zinc-700 rounded-full h-2 mb-3">
+                                                <div
+                                                    className="bg-purple-500 h-2 rounded-full transition-all duration-300"
+                                                    style={{
+                                                        width: `${Math.round((exportProgress.current / exportProgress.total) * 100)}%`,
+                                                    }}
+                                                />
+                                            </div>
+                                            <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                                                {exportProgress.message}
+                                            </p>
+                                        </>
+                                    )}
+                                </div>
+                            )}
+                            {exportStatus === "success" && (
+                                <div className="text-center">
+                                    <div className="h-12 w-12 rounded-full bg-green-100 dark:bg-green-900/30 flex items-center justify-center mx-auto mb-4">
+                                        <Download className="h-6 w-6 text-green-600 dark:text-green-400" />
+                                    </div>
+                                    <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-2">
+                                        {t("diary.export_success", { count: entries.length })}
+                                    </h3>
+                                    <button
+                                        onClick={() => setExportStatus("idle")}
+                                        className="mt-4 text-sm text-purple-600 dark:text-purple-400 underline hover:no-underline"
+                                    >
+                                        {t("common.close")}
+                                    </button>
+                                </div>
+                            )}
+                            {exportStatus === "error" && (
+                                <div className="text-center">
+                                    <AlertTriangle className="h-12 w-12 text-red-500 mx-auto mb-4" />
+                                    <h3 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-2">
+                                        {t("diary.export_error", { error: exportError || "" })}
+                                    </h3>
+                                    <button
+                                        onClick={() => setExportStatus("idle")}
+                                        className="mt-4 text-sm text-purple-600 dark:text-purple-400 underline hover:no-underline"
+                                    >
+                                        {t("common.close")}
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    </div>
+                )}
 
                 {/* Content */}
                 {loading ? (

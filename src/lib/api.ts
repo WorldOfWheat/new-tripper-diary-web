@@ -10,17 +10,49 @@ export class ApiOfflineError extends Error {
   }
 }
 
+const JWT_KEY = "tripper_jwt";
+const USER_KEY = "tripper_user";
+const TEST_AUTH_KEY = "tripper_test_auth";
+
 let token: string | null = null;
 
 export const setApiToken = (newToken: string | null) => {
   token = newToken;
 };
 
+/** Check if test auth header should be sent (for E2E tests) */
+function getTestAuthEmail(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem(TEST_AUTH_KEY);
+  } catch {
+    return null;
+  }
+}
+
+/** Clears stored session and redirects to login */
+function redirectToLogin() {
+  if (typeof window !== "undefined") {
+    localStorage.removeItem(JWT_KEY);
+    localStorage.removeItem(USER_KEY);
+  }
+  token = null;
+  // Use window.location to force full page reload and reset all React state
+  if (typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/login")) {
+    window.location.href = "/auth/login";
+  }
+}
+
 // Safe request wrapper that checks for offline states
 async function request(path: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers || {});
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
+  }
+  // E2E test auth: if localStorage has test auth email, send it as header
+  const testEmail = getTestAuthEmail();
+  if (testEmail) {
+    headers.set('X-Test-Auth-Email', testEmail);
   }
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
@@ -33,8 +65,8 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
     });
 
     if (response.status === 401) {
-      // Clear token on auth error
-      setApiToken(null);
+      redirectToLogin();
+      throw new Error("Session expired. Please log in again.");
     }
 
     if (!response.ok) {
@@ -218,10 +250,11 @@ export interface ApiEntryDetail {
   title: string;
   starred: boolean;
   occurred_on: string;
+  visibility?: string;
   created_at: string;
   updated_at: string;
-  entry_key_wrapped_by_master: CipherEnvelope;
-  payload_manifest_cipher: CipherEnvelope;
+  entry_key_wrapped_by_master?: CipherEnvelope | null;
+  payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: {
     text_object_id: string;
     image_object_ids: string[];
@@ -232,8 +265,9 @@ export interface CreateEntryRequest {
   title: string;
   starred: boolean;
   occurred_on: string;
-  entry_key_wrapped_by_master: CipherEnvelope;
-  payload_manifest_cipher: CipherEnvelope;
+  visibility: 'private' | 'friends' | 'public';
+  entry_key_wrapped_by_master?: CipherEnvelope | null;
+  payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: { text_object_id: string; image_object_ids: string[] };
 }
 
@@ -247,6 +281,7 @@ export interface PatchEntryRequest {
   title?: string | null;
   starred?: boolean | null;
   occurred_on?: string | null;
+  visibility?: 'private' | 'friends' | 'public' | null;
 }
 
 export interface ReplaceEntryPayloadRequest {
@@ -261,6 +296,7 @@ export interface ListEntriesParams {
   starred?: boolean | null;
   sort?: 'occurred_on_desc' | 'occurred_on_asc' | string;
   limit?: number;
+  cursor?: string | null;
 }
 
 // Objects
@@ -515,6 +551,11 @@ export const api = {
     });
   },
 
+  /** Get a user's crypto identity without claiming a prekey */
+  getUserIdentity: async (userId: string): Promise<ClaimPrekeyResponse> => {
+    return request(`/prekeys/identity/${userId}`);
+  },
+
   // ── Entries ─────────────────────────────────────────────────────────────
 
   /** List entries with optional filters */
@@ -525,6 +566,7 @@ export const api = {
     if (params.starred !== undefined && params.starred !== null) searchParams.set('starred', String(params.starred));
     if (params.sort) searchParams.set('sort', params.sort);
     if (params.limit) searchParams.set('limit', String(params.limit));
+    if (params.cursor) searchParams.set('cursor', params.cursor);
     const qs = searchParams.toString();
     return request(`/entries${qs ? `?${qs}` : ''}`);
   },
@@ -532,6 +574,11 @@ export const api = {
   /** Get a single entry by ID */
   getEntry: async (id: string): Promise<ApiEntryDetail> => {
     return request(`/entries/${id}`);
+  },
+
+  /** Get the entry key wrapped for the current user (for shared entries) */
+  getEntryShareKey: async (id: string): Promise<{ entry_key_wrapped_for_recipient: CipherEnvelope }> => {
+    return request(`/entries/share-key/${id}`);
   },
 
   /** Create a new entry */
@@ -556,6 +603,18 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     });
+  },
+
+  /** List friends' entries (friends/public visibility) */
+  getFriendEntries: async (limit?: number): Promise<ListEntriesResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/entries/friends${qs}`);
+  },
+
+  /** List public entries from all users */
+  getPublicEntries: async (limit?: number): Promise<ListEntriesResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/entries/public${qs}`);
   },
 
   /** Delete an entry */
@@ -659,6 +718,17 @@ export const api = {
     return request(`/friends/requests/${friendRequestId}/handshake-messages${qs}`);
   },
 
+  /** Post a reply handshake message (accepter replies to requester) */
+  postHandshakeMessage: async (
+    friendRequestId: string,
+    handshake_message: FriendHandshakeMessage,
+  ): Promise<{ message_id: string; created_at: string }> => {
+    return request(`/friends/requests/${friendRequestId}/handshake-messages`, {
+      method: 'POST',
+      body: JSON.stringify({ handshake_message }),
+    });
+  },
+
   /** Reject a friend request */
   rejectRequest: async (requestId: string): Promise<StatusOk> => {
     return request(`/friends/requests/${requestId}/reject`, {
@@ -676,6 +746,39 @@ export const api = {
   /** Remove a friend */
   removeFriend: async (friendshipId: string): Promise<StatusOk> => {
     return request(`/friends/${friendshipId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  // ── Admin ───────────────────────────────────────────────────────────────
+
+  /** Check if current user is an admin */
+  checkAdmin: async (): Promise<{ is_admin: boolean }> => {
+    return request('/admin/check');
+  },
+
+  /** List all users (admin only) */
+  listUsers: async (): Promise<{ users: any[] }> => {
+    return request('/admin/users');
+  },
+
+  /** Delete a user (admin only) */
+  deleteUser: async (userId: string): Promise<StatusOk> => {
+    return request(`/admin/users/${userId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  /** Delete a user's master key (admin only) */
+  deleteUserMasterKey: async (userId: string): Promise<StatusOk> => {
+    return request(`/admin/users/${userId}/master-key`, {
+      method: 'DELETE',
+    });
+  },
+
+  /** Delete a public entry (admin only) */
+  deletePublicEntry: async (entryId: string): Promise<StatusOk> => {
+    return request(`/admin/entries/${entryId}`, {
       method: 'DELETE',
     });
   },

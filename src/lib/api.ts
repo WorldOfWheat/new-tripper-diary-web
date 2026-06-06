@@ -12,7 +12,6 @@ export class ApiOfflineError extends Error {
 
 const JWT_KEY = "tripper_jwt";
 const USER_KEY = "tripper_user";
-const TEST_AUTH_KEY = "tripper_test_auth";
 
 let token: string | null = null;
 
@@ -20,20 +19,11 @@ export const setApiToken = (newToken: string | null) => {
   token = newToken;
 };
 
-/** Check if test auth header should be sent (for E2E tests) */
-function getTestAuthEmail(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return localStorage.getItem(TEST_AUTH_KEY);
-  } catch {
-    return null;
-  }
-}
-
 /** Clears stored session and redirects to login */
 function redirectToLogin() {
   if (typeof window !== "undefined") {
     localStorage.removeItem(JWT_KEY);
+    localStorage.removeItem("tripper_refresh");
     localStorage.removeItem(USER_KEY);
   }
   token = null;
@@ -48,11 +38,6 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers || {});
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
-  }
-  // E2E test auth: if localStorage has test auth email, send it as header
-  const testEmail = getTestAuthEmail();
-  if (testEmail) {
-    headers.set('X-Test-Auth-Email', testEmail);
   }
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
@@ -141,6 +126,7 @@ export interface RefreshTokenRequest {
 
 export interface RefreshTokenResponse {
   access_token: string;
+  refresh_token: string;
   expires_in: number;
 }
 
@@ -481,10 +467,11 @@ export const api = {
     });
   },
 
-  /** Logout current session */
-  logout: async (): Promise<StatusOk> => {
+  /** Logout current session — revoke the given refresh token */
+  logout: async (refreshToken?: string): Promise<StatusOk> => {
     return request('/auth/logout', {
       method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken || null }),
     });
   },
 

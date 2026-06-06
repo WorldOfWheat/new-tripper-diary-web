@@ -31,6 +31,7 @@ export interface AuthContextValue {
 /* ------------------------------------------------------------------ */
 
 const JWT_KEY = "tripper_jwt";
+const REFRESH_KEY = "tripper_refresh";
 const USER_KEY = "tripper_user";
 const MASTER_KEY_STORAGE = "tripper_master_key";
 const MASTER_KEY_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
@@ -83,14 +84,16 @@ function loadPersistedMasterKey(): Uint8Array | null {
     }
 }
 
-function saveSession(jwt: string, userId: string, displayName: string) {
+function saveSession(jwt: string, refreshToken: string, userId: string, displayName: string) {
     localStorage.setItem(JWT_KEY, jwt);
+    localStorage.setItem(REFRESH_KEY, refreshToken);
     localStorage.setItem(USER_KEY, JSON.stringify({ userId, displayName }));
     setApiTokenGlobal(jwt);
 }
 
 function clearSession() {
     localStorage.removeItem(JWT_KEY);
+    localStorage.removeItem(REFRESH_KEY);
     localStorage.removeItem(USER_KEY);
     sessionStorage.removeItem(MASTER_KEY_STORAGE);
     setApiTokenGlobal(null);
@@ -99,13 +102,6 @@ function clearSession() {
 async function checkMasterKeySetup(jwt: string): Promise<boolean> {
     try {
         const headers: Record<string, string> = { Authorization: `Bearer ${jwt}` };
-        // E2E test auth: check localStorage for test auth email
-        if (typeof window !== "undefined") {
-            const testAuth = localStorage.getItem("tripper_test_auth");
-            if (testAuth) {
-                headers["X-Test-Auth-Email"] = testAuth;
-            }
-        }
         const res = await fetch(
             `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
             { headers }
@@ -200,10 +196,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             });
 
             const jwt = data.access_token;
+            const refreshToken = data.refresh_token;
             const userId = data.user?.user_id || "me";
             const displayName = data.user?.display_name || "User";
 
-            saveSession(jwt, userId, displayName);
+            saveSession(jwt, refreshToken, userId, displayName);
             setApiTokenGlobal(jwt);
 
             const needsSetup = data.onboarding_required ?? (await checkMasterKeySetup(jwt));
@@ -338,6 +335,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const logout = useCallback(() => {
+        // Attempt to revoke the refresh token on the server (best-effort)
+        const refreshToken = localStorage.getItem(REFRESH_KEY);
+        if (refreshToken) {
+            api.logout(refreshToken).catch(() => {
+                // Silently ignore — logout is best-effort on backend side
+            });
+        }
         clearSession();
         setState({ stage: "unauthenticated" });
     }, []);

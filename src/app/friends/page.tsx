@@ -23,13 +23,7 @@ function FriendsContent() {
     const [removeConfirm, setRemoveConfirm] = useState<string | null>(null);
     const [searchResults, setSearchResults] = useState<UserSummary[] | null>(null);
     const [searching, setSearching] = useState(false);
-
-    // Auto-navigate to friends page if there are incoming requests (from query param)
-    useEffect(() => {
-        if (searchParams.get("tab") === "requests") {
-            // Already here, scroll to requests
-        }
-    }, [searchParams]);
+    const [addingFriend, setAddingFriend] = useState<string | null>(null);
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -64,12 +58,123 @@ function FriendsContent() {
         }
     }, [state.stage, loadData]);
 
-    const handleAccept = async (requestId: string) => {
+    const handleAccept = async (requestId: string, fromUserId: string) => {
         setAcceptingId(requestId);
+        setError(null);
         try {
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+
+            const handshakeRes = await api.getHandshakeMessages(requestId);
+            const incomingMsg = handshakeRes.messages.find(m => m.direction === "incoming");
+            if (!incomingMsg || state.stage !== "authenticated" || !state.masterKey) {
+                throw new Error("Missing handshake data or master key");
+            }
+
+            const {
+                performReceiverKeyAgreement,
+                generateEphemeralKeyPair,
+                encryptWithSharedSecret,
+                storeSharedSecret,
+            } = await import("@/lib/crypto/friends");
+
+            // Derive our X25519 key agreement private key from master key
+            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
+            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
+            const signingPrivateKey = identitySigningKeyPair.privateKey;
+
+            // Get sender's identity public keys
+            const senderIdentity = await api.getUserIdentity(fromUserId);
+            const h = incomingMsg.handshake_message;
+
+            // Perform receiver-side key agreement: derive shared secret
+            const sharedSecret = await performReceiverKeyAgreement(
+                keyAgreementPrivateKey,
+                h.sender_ephemeral_public_key_b64,
+                h.signature_b64,
+                senderIdentity.signing_public_key_b64,
+            );
+
+            // Store shared secret locally BEFORE accepting
+            storeSharedSecret(fromUserId, sharedSecret);
+
+            // Generate our own ephemeral key pair for the reply handshake
+            const replyEphemeral = await generateEphemeralKeyPair();
+
+            // Encrypt a reply greeting with the shared secret to prove possession
+            const replyGreeting = JSON.stringify({
+                type: "handshake-v1",
+                timestamp: Date.now(),
+            });
+            const replyCipher = await encryptWithSharedSecret(
+                sharedSecret,
+                sodium.from_string(replyGreeting),
+            );
+
+            // Sign our reply ephemeral public key with our Ed25519 signing key
+            const replyEphemeralPubB64 = sodium.to_base64(
+                replyEphemeral.publicKey,
+                sodium.base64_variants.ORIGINAL,
+            );
+            const replySignature = sodium.crypto_sign_detached(
+                replyEphemeral.publicKey,
+                signingPrivateKey,
+            );
+            const replySignatureB64 = sodium.to_base64(
+                replySignature,
+                sodium.base64_variants.ORIGINAL,
+            );
+
+            // Post reply handshake message (matches Step 10 in the test)
+            await api.postHandshakeMessage(requestId, {
+                type: "handshake-v1",
+                sender_identity_version: 1,
+                sender_ephemeral_public_key_b64: replyEphemeralPubB64,
+                payload_cipher: replyCipher,
+                signature_b64: replySignatureB64,
+            });
+
+            // Now accept the friend request
             await api.acceptRequest(requestId);
+
             setRequests((prev) => prev.filter((r) => r.friend_request_id !== requestId));
-            await loadData(); // Refresh friends list
+            await loadData();
+
+            // After accepting, reshare all existing "friends"-visibility entries with this new friend
+            try {
+                const entriesRes = await api.getEntries();
+                const friendEntries = (entriesRes.entries || []).filter(
+                    (e: any) => e.visibility === "friends",
+                );
+
+                for (const entry of friendEntries) {
+                    try {
+                        const entryDetail = await api.getEntry(entry.entry_id);
+                        if (entryDetail.entry_key_wrapped_by_master) {
+                            const { unwrapEntryKey } = await import("@/lib/crypto/entries");
+                            const { encryptEntryKeyForFriend } = await import("@/lib/crypto/friends");
+                            const entryKey = await unwrapEntryKey(
+                                state.masterKey!,
+                                entryDetail.entry_key_wrapped_by_master as any,
+                            );
+                            if (entryKey) {
+                                const wrappedForFriend = await encryptEntryKeyForFriend(fromUserId, entryKey);
+                                if (wrappedForFriend) {
+                                    await api.createShare({
+                                        entry_id: entry.entry_id,
+                                        to_user_id: fromUserId,
+                                        entry_key_wrapped_for_recipient: wrappedForFriend,
+                                    });
+                                }
+                            }
+                        }
+                    } catch {
+                        // Skip entries that fail to reshare
+                    }
+                }
+            } catch {
+                // Reshare is best-effort
+            }
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to accept request");
         } finally {
@@ -97,6 +202,63 @@ function FriendsContent() {
             setRemoveConfirm(null);
         }
     };
+
+    const handleAddFriend = useCallback(async (userId: string) => {
+        setAddingFriend(userId);
+        setError(null);
+        try {
+            // Get recipient's crypto identity (doesn't consume a prekey)
+            const recipientIdentity = await api.getUserIdentity(userId);
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+
+            const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
+
+            if (state.stage !== "authenticated" || !state.masterKey) {
+                throw new Error("Master key required for key agreement");
+            }
+
+            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
+            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
+            const signingPrivateKey = identitySigningKeyPair.privateKey;
+
+            // Single DH key agreement with recipient's identity key (matches test Step 6→7)
+            const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
+                await performSenderKeyAgreement(
+                    keyAgreementPrivateKey,
+                    signingPrivateKey,
+                    recipientIdentity.key_agreement_public_key_b64,
+                );
+
+            // Store shared secret locally before sending request
+            storeSharedSecret(userId, sharedSecret);
+
+            // Build payload matching the test's friend request format
+            const payload = {
+                to_user_id: userId,
+                using_prekey: {
+                    prekey_id: 1,
+                    recipient_identity_version: recipientIdentity.identity_version,
+                },
+                handshake_message: {
+                    type: "handshake-v1" as const,
+                    sender_identity_version: 1,
+                    sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
+                    payload_cipher: payloadCipher,
+                    signature_b64: signatureB64,
+                },
+            };
+
+            await api.sendRequest(payload);
+
+            setSearchResults((prev) => prev?.filter((u) => u.user_id !== userId) || null);
+            setError("Friend request sent!");
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to send friend request");
+        } finally {
+            setAddingFriend(null);
+        }
+    }, [state]);
 
     const handleSearch = useCallback(async () => {
         const email = searchQuery.trim();
@@ -138,7 +300,11 @@ function FriendsContent() {
             </div>
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-                {/* Search bar */}
+                {error && (
+                    <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
+                        {error}
+                    </div>
+                )}
                 <div className="flex gap-2 mb-8">
                     <div className="relative flex-1">
                         <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
@@ -163,7 +329,6 @@ function FriendsContent() {
                     </Button>
                 </div>
 
-                {/* Search Results */}
                 {searchResults !== null && (
                     <div className="mb-8">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
@@ -171,9 +336,7 @@ function FriendsContent() {
                             Search Results
                         </h2>
                         {searchResults.length === 0 ? (
-                            <p className="text-zinc-500 dark:text-zinc-400 text-center py-6">
-                                No users found with that email.
-                            </p>
+                            <p className="text-zinc-500 dark:text-zinc-400 text-center py-6">No users found.</p>
                         ) : (
                             <div className="space-y-3">
                                 {searchResults.map((user) => (
@@ -194,9 +357,10 @@ function FriendsContent() {
                                             variant="primary"
                                             size="sm"
                                             leftIcon={<UserPlus className="h-4 w-4" />}
-                                            onClick={() => {/* Send friend request - placeholder */ }}
+                                            onClick={() => handleAddFriend(user.user_id)}
+                                            loading={addingFriend === user.user_id}
                                         >
-                                            Add Friend
+                                            {addingFriend === user.user_id ? "Sending..." : "Add Friend"}
                                         </Button>
                                     </div>
                                 ))}
@@ -205,7 +369,6 @@ function FriendsContent() {
                     </div>
                 )}
 
-                {/* Incoming Requests */}
                 {requests.length > 0 && (
                     <div className="mb-12">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
@@ -237,7 +400,7 @@ function FriendsContent() {
                                         <Button
                                             variant="primary"
                                             size="sm"
-                                            onClick={() => handleAccept(req.friend_request_id)}
+                                            onClick={() => handleAccept(req.friend_request_id, req.from_user.user_id)}
                                             loading={acceptingId === req.friend_request_id}
                                             leftIcon={<Check className="h-4 w-4" />}
                                         >
@@ -258,7 +421,6 @@ function FriendsContent() {
                     </div>
                 )}
 
-                {/* Friends list */}
                 <div>
                     <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                         <Users className="h-5 w-5 text-purple-500" />

@@ -3,7 +3,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, setApiToken as setApiTokenGlobal } from "@/lib/api";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
-import { generateIdentityKeys, encryptPrivateKey } from "@/lib/crypto/identity";
+import { encryptPrivateKey } from "@/lib/crypto/identity";
+import { toBase64 } from "@/lib/crypto/utils";
 import { generatePrekeys, signPrekeyPublic } from "@/lib/crypto/prekeys";
 
 /* ------------------------------------------------------------------ */
@@ -31,6 +32,8 @@ export interface AuthContextValue {
 
 const JWT_KEY = "tripper_jwt";
 const USER_KEY = "tripper_user";
+const MASTER_KEY_STORAGE = "tripper_master_key";
+const MASTER_KEY_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 
 function loadStoredSession(): { jwt: string; userId: string; displayName: string } | null {
     if (typeof window === "undefined") return null;
@@ -47,6 +50,39 @@ function loadStoredSession(): { jwt: string; userId: string; displayName: string
     return null;
 }
 
+/** Stores the master key in sessionStorage as hex with a timestamp */
+function persistMasterKey(masterKey: Uint8Array) {
+    try {
+        const hex = Array.from(masterKey).map((b) => b.toString(16).padStart(2, "0")).join("");
+        sessionStorage.setItem(MASTER_KEY_STORAGE, JSON.stringify({
+            hex,
+            expiresAt: Date.now() + MASTER_KEY_EXPIRY_MS,
+        }));
+    } catch {
+        // sessionStorage may be full or unavailable
+    }
+}
+
+/** Loads master key from sessionStorage if not expired */
+function loadPersistedMasterKey(): Uint8Array | null {
+    try {
+        const raw = sessionStorage.getItem(MASTER_KEY_STORAGE);
+        if (!raw) return null;
+        const { hex, expiresAt } = JSON.parse(raw);
+        if (Date.now() > expiresAt) {
+            sessionStorage.removeItem(MASTER_KEY_STORAGE);
+            return null;
+        }
+        const bytes = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+            bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        }
+        return bytes;
+    } catch {
+        return null;
+    }
+}
+
 function saveSession(jwt: string, userId: string, displayName: string) {
     localStorage.setItem(JWT_KEY, jwt);
     localStorage.setItem(USER_KEY, JSON.stringify({ userId, displayName }));
@@ -56,16 +92,27 @@ function saveSession(jwt: string, userId: string, displayName: string) {
 function clearSession() {
     localStorage.removeItem(JWT_KEY);
     localStorage.removeItem(USER_KEY);
+    sessionStorage.removeItem(MASTER_KEY_STORAGE);
     setApiTokenGlobal(null);
 }
 
 async function checkMasterKeySetup(jwt: string): Promise<boolean> {
     try {
+        const headers: Record<string, string> = { Authorization: `Bearer ${jwt}` };
+        // E2E test auth: check localStorage for test auth email
+        if (typeof window !== "undefined") {
+            const testAuth = localStorage.getItem("tripper_test_auth");
+            if (testAuth) {
+                headers["X-Test-Auth-Email"] = testAuth;
+            }
+        }
         const res = await fetch(
             `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
-            { headers: { Authorization: `Bearer ${jwt}` } }
+            { headers }
         );
-        return res.status === 404;
+        // 404 = no verifier found (needs setup)
+        // 401 = token invalid (likely token_version mismatch from admin action - also needs setup)
+        return res.status === 404 || res.status === 401;
     } catch {
         return false;
     }
@@ -107,12 +154,20 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             checkMasterKeySetup(stored.jwt).then((needsSetup) => {
                 const { jwt, userId, displayName } = stored;
                 if (needsSetup) {
-                    // No master key verifier on server → user must set one up first
-                    setState({ stage: "oauth_done", jwt, needsMasterKeySetup: true, userId, displayName });
+                    // No master key verifier on server or token expired (admin reset)
+                    // → user must log in again which will trigger re-setup
+                    clearSession();
+                    setState({ stage: "unauthenticated" });
                 } else {
-                    // Verifier exists on server → go to authenticated with null master key
-                    // Pages will redirect to /auth/master-key to verify the password
-                    setState({ stage: "authenticated", jwt, masterKey: null, userId, displayName });
+                    // Try to restore master key from sessionStorage (30 min expiry)
+                    const persistedKey = loadPersistedMasterKey();
+                    if (persistedKey) {
+                        setState({ stage: "authenticated", jwt, masterKey: persistedKey, userId, displayName });
+                    } else {
+                        // No persisted key → go to authenticated with null master key
+                        // Pages will redirect to /auth/master-key to verify the password
+                        setState({ stage: "authenticated", jwt, masterKey: null, userId, displayName });
+                    }
                 }
             });
         } else {
@@ -189,13 +244,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 verifier_b64,
             });
 
-            const identity = await generateIdentityKeys();
-            const wrappedSigning = await encryptPrivateKey(mk, identity.signingKey.privateKey);
-
-            const sodium = await import("libsodium-wrappers-sumo");
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
-            const signingPubB64 = sodium.to_base64(identity.signingKey.publicKey, sodium.base64_variants.ORIGINAL);
-            const agreementPubB64 = sodium.to_base64(identity.keyAgreementKey.publicKey, sodium.base64_variants.ORIGINAL);
+
+            // Derive identity keys deterministically from master key (Ed25519 seed)
+            // This MUST match the derivation in handleAddFriend (friends/page.tsx)
+            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(mk);
+            const signingPrivateKey = identitySigningKeyPair.privateKey;
+            const signingPublicKey = identitySigningKeyPair.publicKey;
+
+            // Convert Ed25519 signing key to X25519 key agreement key
+            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(signingPrivateKey);
+            const keyAgreementPublicKey = sodium.crypto_sign_ed25519_pk_to_curve25519(signingPublicKey);
+
+            const wrappedSigning = await encryptPrivateKey(mk, signingPrivateKey);
+
+            const signingPubB64 = toBase64(signingPublicKey);
+            const agreementPubB64 = toBase64(keyAgreementPublicKey);
 
             await api.setCryptoIdentity({
                 identity_version: 1,
@@ -208,7 +273,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const prekeys = await generatePrekeys(1, 50);
             const signedPrekeys = [];
             for (const pk of prekeys) {
-                const signature = await signPrekeyPublic(identity.signingKey.privateKey, pk.publicKey);
+                const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
                 signedPrekeys.push({
                     prekey_id: pk.id,
                     public_key_b64: sodium.to_base64(pk.publicKey, sodium.base64_variants.ORIGINAL),
@@ -221,6 +286,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 prekeys: signedPrekeys,
             });
 
+            persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
         } catch (err) {
             console.error("Master key setup error:", err);
@@ -257,6 +323,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 throw new Error("Invalid master password");
             }
 
+            persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
         } catch (err) {
             console.error("Master key verify error:", err);

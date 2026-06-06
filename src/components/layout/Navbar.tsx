@@ -1,12 +1,13 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Mail } from "lucide-react";
+import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Mail, Globe, UserCheck, Shield } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
+import { api } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
 
 export function Navbar() {
@@ -15,16 +16,26 @@ export function Navbar() {
     const { state, logout } = useAuth();
     const { theme, setTheme } = useTheme();
     const [mobileOpen, setMobileOpen] = useState(false);
+    const [isAdmin, setIsAdmin] = useState(false);
 
     const isAuth = state.stage === "authenticated";
+
+    useEffect(() => {
+        if (isAuth) {
+            api.checkAdmin().then((res) => setIsAdmin(res.is_admin)).catch(() => { });
+        }
+    }, [isAuth]);
 
     const navLinks = [
         { href: "/", label: t("nav.home"), icon: Home },
         { href: "/diary", label: t("nav.diary"), icon: BookOpen },
+        { href: "/diary/wall", label: "Friends Wall", icon: UserCheck },
+        { href: "/diary/public", label: "Public Wall", icon: Globe },
         { href: "/friends", label: t("nav.friends"), icon: Users },
         { href: "/help", label: t("nav.help"), icon: HelpCircle },
         { href: "/about", label: t("nav.about"), icon: Info },
         { href: "/contact", label: t("nav.contact"), icon: Mail },
+        ...(isAdmin ? [{ href: "/admin", label: "Admin", icon: Shield }] : []),
     ];
 
     const isActive = (href: string) => {

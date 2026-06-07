@@ -15,8 +15,6 @@ const nextConfig: NextConfig = {
   async headers() {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
     const apiOrigin = new URL(apiUrl).origin;
-    const s3Endpoint = process.env.NEXT_PUBLIC_S3_ENDPOINT || "";
-    const s3Domain = s3Endpoint ? new URL(s3Endpoint).host : "*.s3.amazonaws.com";
 
     return [
       {
@@ -41,10 +39,10 @@ const nextConfig: NextConfig = {
               // Next.js needs unsafe-inline/unsafe-eval for hydration and dev HMR
               "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
               "style-src 'self' 'unsafe-inline'",
-              // Allow images from S3 (presigned URLs), blob/data for previews
-              `img-src 'self' data: blob: https://${s3Domain}`,
-              // Allow API calls to our API server and S3 presigned URLs
-              `connect-src 'self' ${apiOrigin} https://${s3Domain}`,
+              // Allow images from any HTTPS source (S3/MinIO/presigned URLs)
+              "img-src 'self' data: blob: https:",
+              // Allow API calls to our backend + any HTTPS (S3 presigned URLs)
+              `connect-src 'self' ${apiOrigin} https:`,
               // Block everything else
               "frame-src 'none'",
               "object-src 'none'",

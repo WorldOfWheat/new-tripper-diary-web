@@ -49,10 +49,11 @@ export default function DiaryViewPage() {
 
                 const FALLBACK_KEY_STORAGE = "tripper_fallback_master_key";
 
-                /** Loads the fallback master key from localStorage if it exists */
-                function loadFallbackKey(): Uint8Array | null {
+                /** Loads the fallback master key from IndexedDB if it exists */
+                async function loadFallbackKey(): Promise<Uint8Array | null> {
                     if (typeof window === "undefined") return null;
-                    const stored = localStorage.getItem(FALLBACK_KEY_STORAGE);
+                    const { secureStorage } = await import("@/lib/storage");
+                    const stored = await secureStorage.getItem(FALLBACK_KEY_STORAGE);
                     if (!stored) return null;
                     try {
                         const bytes = new Uint8Array(32);
@@ -84,7 +85,7 @@ export default function DiaryViewPage() {
                             try {
                                 entryKey = await unwrapEntryKey(state.masterKey, data.entry_key_wrapped_by_master as CipherEnvelope);
                             } catch {
-                                const fallbackKey = loadFallbackKey();
+                                const fallbackKey = await loadFallbackKey();
                                 if (fallbackKey) {
                                     entryKey = await unwrapEntryKey(fallbackKey, data.entry_key_wrapped_by_master as CipherEnvelope).catch(() => null);
                                 }

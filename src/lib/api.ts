@@ -1,4 +1,5 @@
 import { CipherEnvelope } from './crypto/types';
+import { secureStorage } from '@/lib/storage';
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -10,23 +11,11 @@ export class ApiOfflineError extends Error {
   }
 }
 
-const JWT_KEY = "tripper_jwt";
-const USER_KEY = "tripper_user";
-
-let token: string | null = null;
-
-export const setApiToken = (newToken: string | null) => {
-  token = newToken;
-};
-
 /** Clears stored session and redirects to login */
 function redirectToLogin() {
   if (typeof window !== "undefined") {
-    localStorage.removeItem(JWT_KEY);
-    localStorage.removeItem("tripper_refresh");
-    localStorage.removeItem(USER_KEY);
+    secureStorage.clear().catch(() => { });
   }
-  token = null;
   // Use window.location to force full page reload and reset all React state
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/login")) {
     window.location.href = "/auth/login";
@@ -36,9 +25,6 @@ function redirectToLogin() {
 // Safe request wrapper that checks for offline states
 async function request(path: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers || {});
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
   }
@@ -47,6 +33,7 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
     const response = await fetch(`${API_URL}/api/v1${path}`, {
       ...options,
       headers,
+      credentials: 'include',
     });
 
     if (response.status === 401) {
@@ -222,6 +209,7 @@ export interface ApiEntrySummary {
   title: string;
   starred: boolean;
   occurred_on: string;
+  word_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -768,6 +756,11 @@ export const api = {
     return request(`/admin/entries/${entryId}`, {
       method: 'DELETE',
     });
+  },
+
+  /** Read audit log entries (admin only, read-only) */
+  getAuditLog: async (limit: number = 100): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
+    return request(`/admin/audit-log?limit=${limit}`);
   },
 
   // ── Shares ──────────────────────────────────────────────────────────────

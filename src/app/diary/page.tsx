@@ -49,11 +49,16 @@ export default function DiaryListPage() {
         }
         setError(null);
         try {
-            const res = await api.getEntries({
+            const params: Parameters<typeof api.getEntries>[0] = {
                 limit: PAGE_SIZE,
                 sort: apiSort,
                 cursor: cursor ?? undefined,
-            });
+            };
+            // Pass starred filter to API so cursor pagination works correctly
+            if (filter === "starred") {
+                params.starred = true;
+            }
+            const res = await api.getEntries(params);
             const newEntries = res.entries || [];
             if (isInitial) {
                 setEntries(newEntries);
@@ -68,12 +73,15 @@ export default function DiaryListPage() {
             setLoading(false);
             setLoadingMore(false);
         }
-    }, [apiSort]);
+    }, [apiSort, filter]);
 
+    // Initial load + reset when filter/sort changes
     useEffect(() => {
         if (state.stage !== "authenticated") return;
+        cursorRef.current = null;
+        hasMoreRef.current = true;
         loadEntries(null);
-    }, [state.stage, loadEntries]);
+    }, [filter, sort, state.stage, loadEntries]);
 
     // IntersectionObserver for infinite scroll
     useEffect(() => {
@@ -92,15 +100,6 @@ export default function DiaryListPage() {
         observer.observe(sentinel);
         return () => observer.disconnect();
     }, [loading, loadingMore, loadEntries]);
-
-    // Reset when filter/sort/search changes
-    useEffect(() => {
-        if (state.stage === "authenticated") {
-            cursorRef.current = null;
-            hasMoreRef.current = true;
-            loadEntries(null);
-        }
-    }, [filter, sort, state.stage, loadEntries]);
 
     const filtered = useMemo(() => {
         // Show ALL loaded entries when no search; apply filter + search client-side

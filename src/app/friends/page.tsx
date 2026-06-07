@@ -342,7 +342,7 @@ function FriendsContent() {
                                 {searchResults.map((user) => (
                                     <div
                                         key={user.user_id}
-                                        className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border"
+                                        className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow"
                                     >
                                         <div className="flex items-center gap-3">
                                             <div className="h-10 w-10 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold">
@@ -382,7 +382,7 @@ function FriendsContent() {
                             {requests.map((req) => (
                                 <div
                                     key={req.friend_request_id}
-                                    className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border"
+                                    className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow"
                                 >
                                     <div className="flex items-center gap-3">
                                         <div className="h-10 w-10 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold">
@@ -446,7 +446,7 @@ function FriendsContent() {
                             {filteredFriends.map((f) => (
                                 <div
                                     key={f.friendship_id}
-                                    className="bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border hover:scale-[1.01] transition-all"
+                                    className="bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all"
                                 >
                                     <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-3">

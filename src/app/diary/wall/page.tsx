@@ -74,7 +74,7 @@ export default function FriendsWallPage() {
                             <button
                                 key={entry.entry_id}
                                 onClick={() => router.push(`/diary/${entry.entry_id}`)}
-                                className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border hover:scale-[1.02] transition-all duration-200 text-left w-full"
+                                className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all duration-200 text-left w-full"
                             >
                                 <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 mb-2">
                                     {entry.title || "Untitled"}

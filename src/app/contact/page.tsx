@@ -21,7 +21,7 @@ export default function ContactPage() {
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 mb-12">
                         <a
                             href="mailto:support@tripper-diary.app"
-                            className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border hover:scale-[1.02] transition-all text-center group"
+                            className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all text-center group"
                         >
                             <Mail className="h-10 w-10 text-purple-500 mx-auto mb-3 group-hover:text-purple-600 transition-colors" />
                             <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 mb-1">{t("contact.email")}</h3>
@@ -32,7 +32,7 @@ export default function ContactPage() {
                             href="https://github.com"
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border hover:scale-[1.02] transition-all text-center group"
+                            className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all text-center group"
                         >
                             <Globe className="h-10 w-10 text-purple-500 mx-auto mb-3 group-hover:text-purple-600 transition-colors" />
                             <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 mb-1">{t("contact.github")}</h3>
@@ -41,7 +41,7 @@ export default function ContactPage() {
                     </div>
 
                     {/* Contact form (visual only - would need backend) */}
-                    <div className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border">
+                    <div className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow">
                         <h2 className="text-xl font-bold text-zinc-900 dark:text-zinc-100 mb-6">{t("common.submit")} a message</h2>
                         <form className="space-y-4" onSubmit={(e) => e.preventDefault()}>
                             <div>

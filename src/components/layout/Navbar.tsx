@@ -59,7 +59,7 @@ export function Navbar() {
                 <div className="flex h-16 items-center justify-between">
                     {/* Logo */}
                     <Link href="/" className="flex items-center gap-2 group" aria-label={t("app.name")}>
-                        <div className="h-8 w-8 rounded-lg psychedelic-bg flex items-center justify-center">
+                        <div className="h-8 w-8 rounded-lg psychedelic-bg flex items-center justify-center psychedelic-glow">
                             <BookOpen className="h-5 w-5 text-white" />
                         </div>
                         <span className="text-lg font-bold psychedelic-text">{t("app.name")}</span>

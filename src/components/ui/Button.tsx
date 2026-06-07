@@ -40,15 +40,15 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(
 
         const variants = {
             primary:
-                "bg-gradient-to-r from-purple-600 via-pink-500 to-orange-400 text-white shadow-lg hover:shadow-xl hover:scale-[1.02] active:scale-[0.98]",
+                "psychedelic-btn",
             secondary:
-                "bg-zinc-200 dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 hover:bg-zinc-300 dark:hover:bg-zinc-600",
+                "bg-zinc-200 dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 hover:bg-zinc-300 dark:hover:bg-zinc-600 border border-purple-200 dark:border-purple-800",
             danger:
-                "bg-red-600 text-white hover:bg-red-700 shadow-md",
+                "bg-gradient-to-r from-red-600 to-pink-600 text-white shadow-lg hover:shadow-xl hover:scale-[1.02] active:scale-[0.98]",
             ghost:
                 "bg-transparent text-zinc-700 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800",
             outline:
-                "border-2 border-purple-500 text-purple-600 dark:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20",
+                "bg-transparent text-purple-600 dark:text-purple-400 border-2 border-purple-500 hover:bg-purple-50 dark:hover:bg-purple-900/20 hover:shadow-lg transition-all duration-200",
         };
 
         const handleClick = (e: React.MouseEvent<HTMLButtonElement>) => {

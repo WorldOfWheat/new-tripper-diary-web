@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers-sumo';
 import { CipherEnvelope, KeyPair } from './types';
 import { fromBase64, ready, toBase64 } from './utils';
+import { secureStorage } from '@/lib/storage';
 
 const SHARED_SECRETS_KEY = "tripper_friend_secrets";
 
@@ -9,35 +10,37 @@ interface StoredSecret {
   sharedSecretB64: string;
   createdAt: number;
 }
+
 /**
- * Gets or initializes the shared secrets map from localStorage
+ * Gets or initializes the shared secrets map from IndexedDB
  */
-function getSecretsMap(): Record<string, StoredSecret> {
+async function getSecretsMap(): Promise<Record<string, StoredSecret>> {
   try {
-    return JSON.parse(localStorage.getItem(SHARED_SECRETS_KEY) || "{}");
+    const raw = await secureStorage.getItem(SHARED_SECRETS_KEY);
+    return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
   }
 }
 
 /**
- * Stores a shared secret for a friend in localStorage
+ * Stores a shared secret for a friend in IndexedDB
  */
-export function storeSharedSecret(userId: string, sharedSecret: Uint8Array): void {
-  const map = getSecretsMap();
+export async function storeSharedSecret(userId: string, sharedSecret: Uint8Array): Promise<void> {
+  const map = await getSecretsMap();
   map[userId] = {
     userId,
     sharedSecretB64: toBase64(sharedSecret),
     createdAt: Date.now(),
   };
-  localStorage.setItem(SHARED_SECRETS_KEY, JSON.stringify(map));
+  await secureStorage.setItem(SHARED_SECRETS_KEY, JSON.stringify(map));
 }
 
 /**
- * Retrieves a shared secret for a friend from localStorage
+ * Retrieves a shared secret for a friend from IndexedDB
  */
-function loadSharedSecret(userId: string): Uint8Array | null {
-  const map = getSecretsMap();
+async function loadSharedSecret(userId: string): Promise<Uint8Array | null> {
+  const map = await getSecretsMap();
   const stored = map[userId];
   if (!stored) return null;
   try {
@@ -117,7 +120,7 @@ export async function encryptEntryKeyForFriend(
   friendUserId: string,
   entryKey: Uint8Array,
 ): Promise<CipherEnvelope | null> {
-  const secret = loadSharedSecret(friendUserId);
+  const secret = await loadSharedSecret(friendUserId);
   if (!secret) return null;
   return await encryptWithSharedSecret(secret, entryKey);
 }
@@ -129,7 +132,7 @@ export async function decryptEntryKeyFromFriend(
   friendUserId: string,
   envelope: CipherEnvelope,
 ): Promise<Uint8Array | null> {
-  const secret = loadSharedSecret(friendUserId);
+  const secret = await loadSharedSecret(friendUserId);
   if (!secret) return null;
   return await decryptWithSharedSecret(secret, envelope);
 }

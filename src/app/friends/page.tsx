@@ -96,7 +96,7 @@ function FriendsContent() {
             );
 
             // Store shared secret locally BEFORE accepting
-            storeSharedSecret(fromUserId, sharedSecret);
+            await storeSharedSecret(fromUserId, sharedSecret);
 
             // Generate our own ephemeral key pair for the reply handshake
             const replyEphemeral = await generateEphemeralKeyPair();
@@ -231,7 +231,7 @@ function FriendsContent() {
                 );
 
             // Store shared secret locally before sending request
-            storeSharedSecret(userId, sharedSecret);
+            await storeSharedSecret(userId, sharedSecret);
 
             // Build payload matching the test's friend request format
             const payload = {

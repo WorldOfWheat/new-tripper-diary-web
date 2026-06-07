@@ -13,6 +13,10 @@ const nextConfig: NextConfig = {
 
   // Security HTTP headers
   async headers() {
+    const s3Domain = process.env.NEXT_PUBLIC_S3_ENDPOINT
+      ? new URL(process.env.NEXT_PUBLIC_S3_ENDPOINT).host
+      : "*.s3.amazonaws.com";
+
     return [
       {
         source: "/(.*)",
@@ -28,6 +32,24 @@ const nextConfig: NextConfig = {
           {
             key: "Permissions-Policy",
             value: "camera=(), microphone=(), geolocation=()",
+          },
+          {
+            key: "Content-Security-Policy",
+            value: [
+              "default-src 'self'",
+              // Next.js needs unsafe-inline/unsafe-eval for hydration and dev HMR
+              "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+              "style-src 'self' 'unsafe-inline'",
+              // Allow images from S3 (presigned URLs), blob/data for previews
+              `img-src 'self' data: blob: https://${s3Domain}`,
+              // Allow API calls to our API and S3 presigned URLs
+              `connect-src 'self' https://${s3Domain}`,
+              // Block everything else
+              "frame-src 'none'",
+              "object-src 'none'",
+              "base-uri 'none'",
+              "form-action 'self'",
+            ].join("; "),
           },
         ],
       },

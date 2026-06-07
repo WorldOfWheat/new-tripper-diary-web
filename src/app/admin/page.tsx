@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Trash2, Key, BookOpen, Search, AlertTriangle, RefreshCw, ChevronLeft, Users } from "lucide-react";
+import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
@@ -18,6 +18,12 @@ interface AdminUser {
     created_at: string;
 }
 
+interface AuditLogEntry {
+    line: string;
+}
+
+type Tab = "users" | "audit-log";
+
 export default function AdminPage() {
     const router = useRouter();
     const { state } = useAuth();
@@ -30,20 +36,46 @@ export default function AdminPage() {
     const [resetMkConfirm, setResetMkConfirm] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
 
-    const loadData = useCallback(async () => {
+    // Audit log state
+    const [activeTab, setActiveTab] = useState<Tab>("users");
+    const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
+    const [auditLoading, setAuditLoading] = useState(false);
+    const [auditTotal, setAuditTotal] = useState(0);
+    const [auditTruncated, setAuditTruncated] = useState(false);
+
+    const loadUsers = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
             const checkRes = await api.checkAdmin();
-            setIsAdmin(checkRes.is_admin);
-            if (checkRes.is_admin) {
-                const usersRes = await api.listUsers();
-                setUsers(usersRes.users as AdminUser[]);
-            }
+            setIsAdmin(true);
+            const usersRes = await api.listUsers();
+            setUsers(usersRes.users as AdminUser[]);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to load admin data");
+            const msg = err instanceof Error ? err.message : "";
+            if (msg.includes("403") || msg.includes("forbidden") || msg.includes("Admin access required")) {
+                setIsAdmin(false);
+            } else {
+                setError(msg || "Failed to load admin data");
+            }
         } finally {
             setLoading(false);
+        }
+    }, []);
+
+    const loadAuditLog = useCallback(async () => {
+        setAuditLoading(true);
+        setError(null);
+        try {
+            const res = await api.getAuditLog(200);
+            setAuditEntries(res.entries);
+            setAuditTotal(res.total_lines);
+            setAuditTruncated(res.truncated);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "";
+            setError(msg || "Failed to load audit log");
+        } finally {
+            setAuditLoading(false);
         }
     }, []);
 
@@ -53,9 +85,16 @@ export default function AdminPage() {
             return;
         }
         if (state.stage === "authenticated") {
-            loadData();
+            loadUsers();
         }
-    }, [state.stage, state, router, loadData]);
+    }, [state.stage, state, router, loadUsers]);
+
+    // Load audit log when tab switches to it
+    useEffect(() => {
+        if (activeTab === "audit-log" && isAdmin === true) {
+            loadAuditLog();
+        }
+    }, [activeTab, isAdmin, loadAuditLog]);
 
     const handleDeleteUser = async () => {
         if (!deleteUserConfirm) return;
@@ -78,8 +117,7 @@ export default function AdminPage() {
         setError(null);
         try {
             await api.deleteUserMasterKey(resetMkConfirm);
-            // Reload to reflect changes
-            await loadData();
+            await loadUsers();
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to reset master key");
         } finally {
@@ -133,127 +171,208 @@ export default function AdminPage() {
                 </div>
             </div>
 
-            <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+            {/* Tab bar */}
+            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 mt-6">
+                <div className="flex gap-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl p-1">
+                    <button
+                        onClick={() => setActiveTab("users")}
+                        className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "users"
+                            ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
+                            }`}
+                    >
+                        <Users className="h-4 w-4" />
+                        Users
+                    </button>
+                    <button
+                        onClick={() => setActiveTab("audit-log")}
+                        className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "audit-log"
+                            ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
+                            }`}
+                    >
+                        <ScrollText className="h-4 w-4" />
+                        Audit Log
+                    </button>
+                </div>
+            </div>
+
+            <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
                 {error && (
                     <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
                         {error}
                     </div>
                 )}
 
-                {/* Search and refresh */}
-                <div className="flex gap-2 mb-8">
-                    <div className="relative flex-1">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
-                        <input
-                            type="text"
-                            value={searchQuery}
-                            onChange={(e) => setSearchQuery(e.target.value)}
-                            placeholder="Search users by name or email..."
-                            className="w-full pl-10 pr-4 py-3 bg-white dark:bg-zinc-900 border border-red-200 dark:border-red-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 text-zinc-900 dark:text-zinc-100"
-                        />
-                    </div>
-                    <Button variant="outline" size="sm" onClick={loadData} leftIcon={<RefreshCw className="h-4 w-4" />}>
-                        Refresh
-                    </Button>
-                </div>
+                {/* ── Users Tab ── */}
+                {activeTab === "users" && (
+                    <>
+                        {/* Search and refresh */}
+                        <div className="flex gap-2 mb-8">
+                            <div className="relative flex-1">
+                                <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
+                                <input
+                                    type="text"
+                                    value={searchQuery}
+                                    onChange={(e) => setSearchQuery(e.target.value)}
+                                    placeholder="Search users by name or email..."
+                                    className="w-full pl-10 pr-4 py-3 bg-white dark:bg-zinc-900 border border-red-200 dark:border-red-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 text-zinc-900 dark:text-zinc-100"
+                                />
+                            </div>
+                            <Button variant="outline" size="sm" onClick={loadUsers} leftIcon={<RefreshCw className="h-4 w-4" />}>
+                                Refresh
+                            </Button>
+                        </div>
 
-                {/* Stats */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
-                    <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
-                        <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">{users.length}</p>
-                        <p className="text-sm text-zinc-500 dark:text-zinc-400">Total Users</p>
-                    </div>
-                    <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
-                        <p className="text-3xl font-bold text-green-600">{users.filter((u) => u.has_master_key).length}</p>
-                        <p className="text-sm text-zinc-500 dark:text-zinc-400">With Master Key</p>
-                    </div>
-                    <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
-                        <p className="text-3xl font-bold text-purple-600">{users.reduce((sum, u) => sum + u.entry_count, 0)}</p>
-                        <p className="text-sm text-zinc-500 dark:text-zinc-400">Total Entries</p>
-                    </div>
-                </div>
+                        {/* Stats */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+                            <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
+                                <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">{users.length}</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">Total Users</p>
+                            </div>
+                            <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
+                                <p className="text-3xl font-bold text-green-600">{users.filter((u) => u.has_master_key).length}</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">With Master Key</p>
+                            </div>
+                            <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
+                                <p className="text-3xl font-bold text-purple-600">{users.reduce((sum, u) => sum + u.entry_count, 0)}</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">Total Entries</p>
+                            </div>
+                        </div>
 
-                {/* Users table */}
-                {loading ? (
-                    <div className="flex justify-center py-12">
-                        <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
-                    </div>
-                ) : filteredUsers.length === 0 ? (
-                    <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
-                        <Users className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
-                        <p className="text-zinc-500 dark:text-zinc-400 text-lg">No users found.</p>
-                    </div>
-                ) : (
-                    <div className="overflow-x-auto">
-                        <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
-                            <thead>
-                                <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
-                                    <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Name</th>
-                                    <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Email</th>
-                                    <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Master Key</th>
-                                    <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Entries</th>
-                                    <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Created</th>
-                                    <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Actions</th>
-                                </tr>
-                            </thead>
-                            <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                                {filteredUsers.map((user) => (
-                                    <tr key={user.user_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
-                                        <td className="px-4 py-3">
-                                            <div className="flex items-center gap-3">
-                                                <div className="h-8 w-8 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold text-sm">
-                                                    {user.display_name?.[0]?.toUpperCase() || "?"}
-                                                </div>
-                                                <span className="font-medium text-zinc-900 dark:text-zinc-100">
-                                                    {user.display_name}
-                                                </span>
+                        {/* Users table */}
+                        {loading ? (
+                            <div className="flex justify-center py-12">
+                                <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                            </div>
+                        ) : filteredUsers.length === 0 ? (
+                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                                <Users className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">No users found.</p>
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
+                                    <thead>
+                                        <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Name</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Email</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Master Key</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Entries</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Created</th>
+                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Actions</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                        {filteredUsers.map((user) => (
+                                            <tr key={user.user_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                                <td className="px-4 py-3">
+                                                    <div className="flex items-center gap-3">
+                                                        <div className="h-8 w-8 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold text-sm">
+                                                            {user.display_name?.[0]?.toUpperCase() || "?"}
+                                                        </div>
+                                                        <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                                                            {user.display_name}
+                                                        </span>
+                                                    </div>
+                                                </td>
+                                                <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
+                                                    {user.email || "—"}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {user.has_master_key ? (
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300">
+                                                            <Key className="h-3 w-3 mr-1" />
+                                                            Yes
+                                                        </span>
+                                                    ) : (
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
+                                                            No
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-center text-sm text-zinc-600 dark:text-zinc-400">
+                                                    {user.entry_count}
+                                                </td>
+                                                <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
+                                                    {new Date(user.created_at).toLocaleDateString()}
+                                                </td>
+                                                <td className="px-4 py-3 text-right">
+                                                    <div className="flex items-center justify-end gap-1">
+                                                        <button
+                                                            onClick={() => setResetMkConfirm(user.user_id)}
+                                                            disabled={!user.has_master_key || actionLoading === user.user_id}
+                                                            className="p-2 rounded-lg text-zinc-400 hover:text-amber-500 transition-colors hover:bg-amber-50 dark:hover:bg-amber-900/20 disabled:opacity-30 disabled:cursor-not-allowed"
+                                                            title="Reset master key"
+                                                        >
+                                                            <Key className="h-4 w-4" />
+                                                        </button>
+                                                        <button
+                                                            onClick={() => setDeleteUserConfirm(user.user_id)}
+                                                            disabled={actionLoading === user.user_id}
+                                                            className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
+                                                            title="Delete user"
+                                                        >
+                                                            <Trash2 className="h-4 w-4" />
+                                                        </button>
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </>
+                )}
+
+                {/* ── Audit Log Tab ── */}
+                {activeTab === "audit-log" && (
+                    <div>
+                        <div className="flex items-center justify-between mb-4">
+                            <div className="flex items-center gap-2">
+                                <ScrollText className="h-5 w-5 text-zinc-500" />
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                                    {auditTotal} total entries
+                                    {auditTruncated && (
+                                        <span className="ml-1 text-amber-500">(showing last 200)</span>
+                                    )}
+                                </p>
+                            </div>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={loadAuditLog}
+                                leftIcon={<RefreshCw className="h-4 w-4" />}
+                                loading={auditLoading}
+                            >
+                                Refresh
+                            </Button>
+                        </div>
+
+                        {auditLoading ? (
+                            <div className="flex justify-center py-12">
+                                <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                            </div>
+                        ) : auditEntries.length === 0 ? (
+                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                                <ScrollText className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">No audit log entries found.</p>
+                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">Configure AUDIT_LOG_PATH to enable audit logging.</p>
+                            </div>
+                        ) : (
+                            <div className="bg-zinc-950 dark:bg-black rounded-xl overflow-hidden border border-zinc-800">
+                                <div className="max-h-[60vh] overflow-y-auto">
+                                    <pre className="text-xs leading-relaxed font-mono p-4 text-green-400 whitespace-pre-wrap break-all">
+                                        {auditEntries.map((entry, i) => (
+                                            <div key={i} className="hover:bg-zinc-900/50">
+                                                {entry.line}
                                             </div>
-                                        </td>
-                                        <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
-                                            {user.email || "—"}
-                                        </td>
-                                        <td className="px-4 py-3 text-center">
-                                            {user.has_master_key ? (
-                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300">
-                                                    <Key className="h-3 w-3 mr-1" />
-                                                    Yes
-                                                </span>
-                                            ) : (
-                                                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-                                                    No
-                                                </span>
-                                            )}
-                                        </td>
-                                        <td className="px-4 py-3 text-center text-sm text-zinc-600 dark:text-zinc-400">
-                                            {user.entry_count}
-                                        </td>
-                                        <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
-                                            {new Date(user.created_at).toLocaleDateString()}
-                                        </td>
-                                        <td className="px-4 py-3 text-right">
-                                            <div className="flex items-center justify-end gap-1">
-                                                <button
-                                                    onClick={() => setResetMkConfirm(user.user_id)}
-                                                    disabled={!user.has_master_key || actionLoading === user.user_id}
-                                                    className="p-2 rounded-lg text-zinc-400 hover:text-amber-500 transition-colors hover:bg-amber-50 dark:hover:bg-amber-900/20 disabled:opacity-30 disabled:cursor-not-allowed"
-                                                    title="Reset master key"
-                                                >
-                                                    <Key className="h-4 w-4" />
-                                                </button>
-                                                <button
-                                                    onClick={() => setDeleteUserConfirm(user.user_id)}
-                                                    disabled={actionLoading === user.user_id}
-                                                    className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
-                                                    title="Delete user"
-                                                >
-                                                    <Trash2 className="h-4 w-4" />
-                                                </button>
-                                            </div>
-                                        </td>
-                                    </tr>
-                                ))}
-                            </tbody>
-                        </table>
+                                        ))}
+                                    </pre>
+                                </div>
+                            </div>
+                        )}
                     </div>
                 )}
             </div>

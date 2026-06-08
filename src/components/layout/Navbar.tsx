@@ -9,6 +9,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
+import { PsychedelicLogo } from "@/components/ui/PsychedelicLogo";
 
 export function Navbar() {
     const { t } = useTranslation();
@@ -59,9 +60,7 @@ export function Navbar() {
                 <div className="flex h-16 items-center justify-between">
                     {/* Logo */}
                     <Link href="/" className="flex items-center gap-2 group" aria-label={t("app.name")}>
-                        <div className="h-8 w-8 rounded-lg psychedelic-bg flex items-center justify-center psychedelic-glow">
-                            <BookOpen className="h-5 w-5 text-white" />
-                        </div>
+                        <PsychedelicLogo size={32} />
                         <span className="text-lg font-bold psychedelic-text">{t("app.name")}</span>
                     </Link>
 

@@ -2,11 +2,12 @@
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, Eye, EyeOff, Users, Globe } from "lucide-react";
+import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
+import { PsychedelicSpinner } from "@/components/ui/PsychedelicSpinner";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import type { CipherEnvelope } from "@/lib/crypto/types";
@@ -489,7 +490,7 @@ function EditorContent() {
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
             <div className="flex flex-1 items-center justify-center min-h-screen">
-                <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                <PsychedelicSpinner size={48} />
             </div>
         );
     }

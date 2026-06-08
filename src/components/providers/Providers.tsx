@@ -5,6 +5,7 @@ import { ThemeProvider } from "./ThemeProvider";
 import { AuthProvider } from "./AuthProvider";
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
+import { PsychedelicOrbs } from "@/components/ui/PsychedelicBackground";
 import { usePathname } from "next/navigation";
 
 function AppShell({ children }: { children: React.ReactNode }) {
@@ -13,6 +14,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
 
     return (
         <>
+            <PsychedelicOrbs />
             {!isAuthPage && <Navbar />}
             <main className="flex-1 w-full">{children}</main>
             {!isAuthPage && <Footer />}

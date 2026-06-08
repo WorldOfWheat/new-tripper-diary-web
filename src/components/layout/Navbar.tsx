@@ -39,6 +39,7 @@ export function Navbar() {
         { href: "/diary/wall", label: "Friends Wall", icon: UserCheck },
         { href: "/diary/public", label: "Public Wall", icon: Globe },
         { href: "/friends", label: t("nav.friends"), icon: Users },
+        { href: "/settings", label: t("nav.settings"), icon: Shield },
         { href: "/help", label: t("nav.help"), icon: HelpCircle },
         { href: "/about", label: t("nav.about"), icon: Info },
         { href: "/contact", label: t("nav.contact"), icon: Mail },

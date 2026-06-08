@@ -463,6 +463,44 @@ export const api = {
     });
   },
 
+  // ── Passkey ─────────────────────────────────────────────────────────────
+
+  /** Check if passkey authentication is available */
+  passkeyStatus: async (): Promise<{ passkey_enabled: boolean }> => {
+    return request('/auth/passkey/status');
+  },
+
+  /** Begin passkey registration — returns creation options for the browser */
+  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: any }> => {
+    return request('/auth/passkey/register/begin', {
+      method: 'POST',
+      body: JSON.stringify({ display_name: displayName || 'My Passkey' }),
+    });
+  },
+
+  /** Complete passkey registration — send the browser's credential response */
+  passkeyRegisterComplete: async (credential: any): Promise<{ status: string }> => {
+    return request('/auth/passkey/register/complete', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    });
+  },
+
+  /** Begin passkey login — returns challenge options for the browser */
+  passkeyLoginBegin: async (): Promise<{ challenge_id: string; request_options: any }> => {
+    return request('/auth/passkey/login/begin', {
+      method: 'POST',
+    });
+  },
+
+  /** Complete passkey login — send the browser's credential response, get JWT tokens */
+  passkeyLoginComplete: async (credential: any): Promise<OAuthCallbackResponse> => {
+    return request('/auth/passkey/login/complete', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    });
+  },
+
   // ── Me ──────────────────────────────────────────────────────────────────
 
   /** Get current user profile */

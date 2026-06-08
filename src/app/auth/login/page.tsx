@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { LogIn, Shield } from "lucide-react";
+import { LogIn, Shield, Fingerprint } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -11,7 +11,7 @@ function LoginContent() {
     const { t } = useTranslation();
     const router = useRouter();
     const searchParams = useSearchParams();
-    const { state, startOAuth, handleOAuthCallback } = useAuth();
+    const { state, startOAuth, handleOAuthCallback, loginWithPasskey } = useAuth();
     const [error, setError] = useState<string | null>(null);
     const [callbacking, setCallbacking] = useState(false);
 
@@ -107,6 +107,25 @@ function LoginContent() {
                             leftIcon={<LogIn className="h-5 w-5" />}
                         >
                             {t("auth.login.oauth.github")}
+                        </Button>
+
+                        <div className="relative my-2">
+                            <div className="absolute inset-0 flex items-center">
+                                <div className="w-full border-t border-white/20"></div>
+                            </div>
+                            <div className="relative flex justify-center text-xs">
+                                <span className="bg-transparent px-2 text-white/40">or</span>
+                            </div>
+                        </div>
+
+                        <Button
+                            variant="secondary"
+                            size="lg"
+                            onClick={() => loginWithPasskey().catch((err) => setError(err instanceof Error ? err.message : t("auth.login.passkey_error")))}
+                            className="w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
+                            leftIcon={<Fingerprint className="h-5 w-5" />}
+                        >
+                            {t("auth.login.passkey")}
                         </Button>
 
                     </div>

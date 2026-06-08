@@ -22,6 +22,8 @@ export interface AuthContextValue {
     state: AuthState;
     startOAuth: (provider: "google" | "github") => void;
     handleOAuthCallback: (provider: string, code: string) => Promise<void>;
+    loginWithPasskey: () => Promise<void>;
+    registerPasskey: () => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
     verifyMasterPassword: (password: string) => Promise<void>;
     logout: () => void;
@@ -361,9 +363,131 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setState({ stage: "unauthenticated" });
     }, []);
 
+    /* ---------- Passkey ---------- */
+    const loginWithPasskey = useCallback(async () => {
+        setState({ stage: "loading" });
+        try {
+            // 1. Begin passkey login — get challenge from server
+            const { request_options } = await api.passkeyLoginBegin();
+
+            // 2. Ask browser for passkey assertion
+            const credential = await navigator.credentials.get({
+                publicKey: {
+                    challenge: Uint8Array.from(atob(request_options.challenge), (c) => c.charCodeAt(0)),
+                    rpId: request_options.rpId,
+                    userVerification: request_options.userVerification,
+                    timeout: request_options.timeout,
+                },
+            });
+
+            if (!credential) {
+                throw new Error("Passkey assertion failed");
+            }
+
+            // 3. Convert credential to JSON for the API
+            const pkCred = credential as PublicKeyCredential;
+            const assertion = pkCred.response as AuthenticatorAssertionResponse;
+
+            const credentialJson = {
+                id: pkCred.id,
+                rawId: btoa(String.fromCharCode(...new Uint8Array(pkCred.rawId))),
+                type: pkCred.type,
+                response: {
+                    clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(assertion.clientDataJSON))),
+                    authenticatorData: btoa(String.fromCharCode(...new Uint8Array(assertion.authenticatorData))),
+                    signature: btoa(String.fromCharCode(...new Uint8Array(assertion.signature))),
+                },
+                clientExtensionResults: pkCred.getClientExtensionResults(),
+            };
+
+            // 4. Complete passkey login
+            const data = await api.passkeyLoginComplete(credentialJson);
+
+            const jwt = data.access_token;
+            const refreshToken = data.refresh_token;
+            const userId = data.user?.user_id || "me";
+            const displayName = data.user?.display_name || "User";
+
+            await saveSession(jwt, refreshToken, userId, displayName);
+
+            const needsSetup = data.onboarding_required;
+            setState({
+                stage: "oauth_done",
+                jwt,
+                needsMasterKeySetup: needsSetup,
+                userId,
+                displayName,
+            });
+        } catch (err: unknown) {
+            console.error("Passkey login error:", err);
+            setState({ stage: "unauthenticated" });
+            throw err;
+        }
+    }, []);
+
+    const registerPasskey = useCallback(async () => {
+        const current = stateRef.current;
+        if (current.stage !== "oauth_done" && current.stage !== "authenticated") {
+            console.error("Cannot register passkey: not authenticated");
+            return;
+        }
+
+        try {
+            // 1. Begin passkey registration
+            const { creation_options } = await api.passkeyRegisterBegin();
+
+            // 2. Ask browser to create a passkey
+            const publicKeyCredentialCreationOptions: PublicKeyCredentialCreationOptions = {
+                rp: creation_options.rp,
+                user: {
+                    id: Uint8Array.from(atob(creation_options.user.id), (c) => c.charCodeAt(0)),
+                    name: creation_options.user.name,
+                    displayName: creation_options.user.displayName,
+                },
+                challenge: Uint8Array.from(atob(creation_options.challenge), (c) => c.charCodeAt(0)),
+                pubKeyCredParams: creation_options.pubKeyCredParams,
+                timeout: creation_options.timeout,
+                attestation: creation_options.attestation,
+                authenticatorSelection: creation_options.authenticatorSelection,
+            };
+
+            const credential = await navigator.credentials.create({
+                publicKey: publicKeyCredentialCreationOptions,
+            });
+
+            if (!credential) {
+                throw new Error("Passkey creation failed");
+            }
+
+            // 3. Convert credential to JSON for the API
+            const pkCred = credential as PublicKeyCredential;
+            const attestation = pkCred.response as AuthenticatorAttestationResponse;
+            const decoder = new TextDecoder();
+
+            const credentialJson = {
+                id: pkCred.id,
+                rawId: btoa(String.fromCharCode(...new Uint8Array(pkCred.rawId))),
+                type: pkCred.type,
+                response: {
+                    clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(attestation.clientDataJSON))),
+                    attestationObject: btoa(String.fromCharCode(...new Uint8Array(attestation.attestationObject))),
+                },
+                clientExtensionResults: pkCred.getClientExtensionResults(),
+                transports: (attestation as any).getTransports?.() || [],
+                displayName: creation_options.user.displayName || "Passkey",
+            };
+
+            // 4. Complete passkey registration
+            await api.passkeyRegisterComplete(credentialJson);
+        } catch (err: unknown) {
+            console.error("Passkey registration error:", err);
+            throw err;
+        }
+    }, []);
+
     const value = useMemo<AuthContextValue>(
-        () => ({ state, startOAuth, handleOAuthCallback, setupMasterPassword, verifyMasterPassword, logout }),
-        [state, startOAuth, handleOAuthCallback, setupMasterPassword, verifyMasterPassword, logout]
+        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout }),
+        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout]
     );
 
     return <AuthContext value={value}>{children}</AuthContext>;

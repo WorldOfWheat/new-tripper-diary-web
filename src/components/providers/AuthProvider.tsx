@@ -20,8 +20,8 @@ export type AuthState =
 
 export interface AuthContextValue {
     state: AuthState;
-    startOAuth: (provider: "google" | "github") => void;
-    handleOAuthCallback: (provider: string, code: string) => Promise<void>;
+    startOAuth: (provider: "google" | "github" | "keycloak") => void;
+    handleOAuthCallback: (provider: string, code: string, state?: string) => Promise<void>;
     loginWithPasskey: () => Promise<void>;
     registerPasskey: () => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
@@ -139,15 +139,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     /** Checks if master key is setup by hitting the challenge endpoint with the cookie */
-    async function checkMasterKeySetupFromCookie(): Promise<boolean> {
+    async function checkMasterKeySetupFromCookie(): Promise<"setup_needed" | "setup_not_needed" | "auth_error"> {
         try {
             const res = await fetch(
                 `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
                 { credentials: 'include' }
             );
-            return res.status === 404 || res.status === 401;
+            if (res.status === 200) return "setup_not_needed";
+            if (res.status === 404) return "setup_needed";
+            // 401 = session expired
+            return "auth_error";
         } catch {
-            return false;
+            return "auth_error";
         }
     }
 
@@ -171,9 +174,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                         userId: me.userId,
                         displayName: me.displayName,
                     });
-                    const needsSetup = await checkMasterKeySetupFromCookie();
+                    const setupStatus = await checkMasterKeySetupFromCookie();
                     if (cancelled) return;
-                    if (needsSetup) {
+                    if (setupStatus === "setup_needed") {
+                        // User is authenticated but has no master key verifier → show setup UI
+                        setState({
+                            stage: "oauth_done",
+                            jwt: "cookie",
+                            needsMasterKeySetup: true,
+                            userId: me.userId,
+                            displayName: me.displayName,
+                        });
+                    } else if (setupStatus === "auth_error") {
                         await clearSession();
                         setState({ stage: "unauthenticated" });
                     } else {
@@ -196,7 +208,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     /* ---------- OAuth ---------- */
-    const startOAuth = useCallback(async (provider: "google" | "github") => {
+    const startOAuth = useCallback(async (provider: "google" | "github" | "keycloak") => {
         try {
             const providersRes = await api.getOAuthProviders();
             const target = providersRes.providers.find((p) => p.provider === provider);
@@ -210,13 +222,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
-    const handleOAuthCallback = useCallback(async (provider: string, code: string) => {
+    const handleOAuthCallback = useCallback(async (provider: string, code: string, state?: string) => {
         setState({ stage: "loading" });
         try {
             const data = await api.oauthCallback({
-                provider: provider as "google" | "github",
+                provider: provider as "google" | "github" | "keycloak",
                 code,
                 redirect_uri: window.location.origin + "/auth/login",
+                state: state || "",
             });
 
             const jwt = data.access_token;
@@ -237,6 +250,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch (err: unknown) {
             console.error("OAuth callback error:", err);
             setState({ stage: "unauthenticated" });
+            throw err;
         }
     }, []);
 
@@ -341,8 +355,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
-        } catch (err) {
+        } catch (err: any) {
             console.error("Master key verify error:", err);
+            // If the server says master key hasn't been set up, transition to setup mode
+            if (err?.errorCode === "master_key_not_setup") {
+                setState({ stage: "oauth_done", jwt, needsMasterKeySetup: true, userId, displayName });
+                return;
+            }
             if (current.stage === "oauth_done") {
                 setState({ stage: "oauth_done", jwt, needsMasterKeySetup, userId, displayName });
             } else {
@@ -436,48 +455,73 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // 1. Begin passkey registration
             const { creation_options } = await api.passkeyRegisterBegin();
 
-            // 2. Ask browser to create a passkey
-            const publicKeyCredentialCreationOptions: PublicKeyCredentialCreationOptions = {
+            // 2. Helper: convert base64 string to ArrayBuffer
+            const b64ToArrayBuffer = (b64: string): ArrayBuffer => {
+                const binary = atob(b64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+                return bytes.buffer as ArrayBuffer;
+            };
+
+            // 3. Build WebAuthn creation options
+            const publicKey: PublicKeyCredentialCreationOptions = {
                 rp: creation_options.rp,
                 user: {
-                    id: Uint8Array.from(atob(creation_options.user.id), (c) => c.charCodeAt(0)),
+                    id: b64ToArrayBuffer(creation_options.user.id),
                     name: creation_options.user.name,
                     displayName: creation_options.user.displayName,
                 },
-                challenge: Uint8Array.from(atob(creation_options.challenge), (c) => c.charCodeAt(0)),
-                pubKeyCredParams: creation_options.pubKeyCredParams,
+                challenge: b64ToArrayBuffer(creation_options.challenge),
+                pubKeyCredParams: creation_options.pubKeyCredParams.map((p: any) => ({
+                    alg: p.alg as number,
+                    type: p.type as string,
+                })),
                 timeout: creation_options.timeout,
                 attestation: creation_options.attestation,
-                authenticatorSelection: creation_options.authenticatorSelection,
+                authenticatorSelection: {
+                    userVerification: "preferred",
+                    residentKey: "preferred",
+                },
             };
 
+            // 4. Ask browser to create a passkey
             const credential = await navigator.credentials.create({
-                publicKey: publicKeyCredentialCreationOptions,
+                publicKey,
             });
 
             if (!credential) {
-                throw new Error("Passkey creation failed");
+                throw new Error("Passkey creation failed: browser returned null. Ensure your device supports WebAuthn and this site uses HTTPS (localhost is also OK).");
             }
 
-            // 3. Convert credential to JSON for the API
+            // 5. Convert credential to JSON for the API
             const pkCred = credential as PublicKeyCredential;
             const attestation = pkCred.response as AuthenticatorAttestationResponse;
-            const decoder = new TextDecoder();
+
+            const abToB64 = (ab: ArrayBuffer): string => {
+                const bytes = new Uint8Array(ab);
+                let binary = "";
+                for (let i = 0; i < bytes.byteLength; i++) {
+                    binary += String.fromCharCode(bytes[i]);
+                }
+                return btoa(binary);
+            };
 
             const credentialJson = {
                 id: pkCred.id,
-                rawId: btoa(String.fromCharCode(...new Uint8Array(pkCred.rawId))),
+                rawId: abToB64(pkCred.rawId),
                 type: pkCred.type,
                 response: {
-                    clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(attestation.clientDataJSON))),
-                    attestationObject: btoa(String.fromCharCode(...new Uint8Array(attestation.attestationObject))),
+                    clientDataJSON: abToB64(attestation.clientDataJSON),
+                    attestationObject: abToB64(attestation.attestationObject),
                 },
                 clientExtensionResults: pkCred.getClientExtensionResults(),
                 transports: (attestation as any).getTransports?.() || [],
                 displayName: creation_options.user.displayName || "Passkey",
             };
 
-            // 4. Complete passkey registration
+            // 6. Complete passkey registration
             await api.passkeyRegisterComplete(credentialJson);
         } catch (err: unknown) {
             console.error("Passkey registration error:", err);

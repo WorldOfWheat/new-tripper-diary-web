@@ -43,7 +43,14 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
 
     if (!response.ok) {
       const errBody = await response.json().catch(() => ({}));
-      throw new Error(errBody?.error?.message || `API error: ${response.status}`);
+      // FastAPI wraps errors in detail: { detail: { error: { code, message } } }
+      const detail = errBody?.detail || errBody;
+      const errorMsg = detail?.error?.message || detail?.message || `API error: ${response.status}`;
+      const errorCode = detail?.error?.code || detail?.code || "unknown";
+      const err = new Error(errorMsg);
+      (err as any).statusCode = response.status;
+      (err as any).errorCode = errorCode;
+      throw err;
     }
 
     // Handle 204 No Content
@@ -78,18 +85,20 @@ export async function computeSha256Base64(bytes: Uint8Array): Promise<string> {
 
 // Auth
 export interface OAuthProvider {
-  provider: 'google' | 'github';
+  provider: 'google' | 'github' | 'keycloak';
   auth_url: string;
 }
 
 export interface OAuthProvidersResponse {
   providers: OAuthProvider[];
+  registration_enabled: boolean;
 }
 
 export interface OAuthCallbackRequest {
-  provider: 'google' | 'github';
+  provider: 'google' | 'github' | 'keycloak';
   code: string;
   redirect_uri: string;
+  state: string;
 }
 
 export interface UserSummary {
@@ -506,6 +515,11 @@ export const api = {
   /** Get current user profile */
   getMe: async (): Promise<MeResponse> => {
     return request('/me');
+  },
+
+  /** Get login history */
+  getLoginHistory: async (): Promise<{ records: { id: string; ip_address: string; auth_method: string; created_at: string }[] }> => {
+    return request('/me/login-history');
   },
 
   // ── Master Key ──────────────────────────────────────────────────────────

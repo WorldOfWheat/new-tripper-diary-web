@@ -2,13 +2,14 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail } from "lucide-react";
+import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { api, ApiOfflineError, FriendshipListItem, FriendRequestIncomingItem, UserSummary } from "@/lib/api";
 import { formatDate } from "@/lib/formatDate";
+import { VerifyFriendModal } from "@/components/friends/VerifyFriendModal";
 
 function FriendsContent() {
     const { t } = useTranslation();
@@ -25,6 +26,31 @@ function FriendsContent() {
     const [searchResults, setSearchResults] = useState<UserSummary[] | null>(null);
     const [searching, setSearching] = useState(false);
     const [addingFriend, setAddingFriend] = useState<string | null>(null);
+
+    // Verification modal state
+    const [verifyModal, setVerifyModal] = useState<{
+        type: "send" | "accept" | "view";
+        userId: string;
+        displayName: string;
+        words: string[];
+    } | null>(null);
+    const [verifyLoading, setVerifyLoading] = useState(false);
+
+    // Pending state after verification but before final execution
+    const [pendingAccept, setPendingAccept] = useState<{
+        requestId: string;
+        userId: string;
+        displayName: string;
+        replyEphemeralPubB64: string;
+        replyCipher: import("@/lib/crypto/types").CipherEnvelope;
+        replySignatureB64: string;
+    } | null>(null);
+
+    const [pendingSend, setPendingSend] = useState<{
+        userId: string;
+        displayName: string;
+        payload: import("@/lib/api").CreateFriendRequestRequest;
+    } | null>(null);
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -59,6 +85,111 @@ function FriendsContent() {
         }
     }, [state.stage, loadData]);
 
+    // ── Verification Modal Handlers ────────────────────────────────────
+
+    const handleVerifyCancel = useCallback(async () => {
+        if (verifyModal && verifyModal.type !== "view") {
+            // Clean up stored shared secret since user cancelled mid-flow
+            // (for "view" mode we NEVER delete the secret)
+            try {
+                const { secureStorage } = await import("@/lib/storage");
+                const map = JSON.parse((await secureStorage.getItem("tripper_friend_secrets")) || "{}");
+                delete map[verifyModal.userId];
+                await secureStorage.setItem("tripper_friend_secrets", JSON.stringify(map));
+            } catch {
+                // Best-effort cleanup
+            }
+        }
+        setVerifyModal(null);
+        setPendingAccept(null);
+        setPendingSend(null);
+        setVerifyLoading(false);
+    }, [verifyModal]);
+
+    const handleVerifyConfirm = useCallback(async () => {
+        if (!verifyModal) return;
+        setVerifyLoading(true);
+        setError(null);
+
+        try {
+            if (verifyModal.type === "send" && pendingSend) {
+                await api.sendRequest(pendingSend.payload);
+                setSearchResults((prev) =>
+                    prev?.filter((u) => u.user_id !== pendingSend.userId) || null,
+                );
+                setError(`Friend request sent to ${pendingSend.displayName}!`);
+            } else if (verifyModal.type === "accept" && pendingAccept) {
+                const sodium = (await import("libsodium-wrappers-sumo")).default;
+                await sodium.ready;
+
+                // Post reply handshake message
+                await api.postHandshakeMessage(pendingAccept.requestId, {
+                    type: "handshake-v1",
+                    sender_identity_version: 1,
+                    sender_ephemeral_public_key_b64: pendingAccept.replyEphemeralPubB64,
+                    payload_cipher: pendingAccept.replyCipher,
+                    signature_b64: pendingAccept.replySignatureB64,
+                });
+
+                // Accept the friend request
+                await api.acceptRequest(pendingAccept.requestId);
+
+                setRequests((prev) =>
+                    prev.filter((r) => r.friend_request_id !== pendingAccept.requestId),
+                );
+                await loadData();
+
+                // After accepting, reshare all existing "friends"-visibility entries
+                try {
+                    const entriesRes = await api.getEntries();
+                    const friendEntries = (entriesRes.entries || []).filter(
+                        (e: any) => e.visibility === "friends",
+                    );
+
+                    for (const entry of friendEntries) {
+                        try {
+                            const entryDetail = await api.getEntry(entry.entry_id);
+                            if (entryDetail.entry_key_wrapped_by_master) {
+                                const { unwrapEntryKey } = await import("@/lib/crypto/entries");
+                                const { encryptEntryKeyForFriend } = await import("@/lib/crypto/friends");
+                                const entryKey = await unwrapEntryKey(
+                                    (state as any).masterKey,
+                                    entryDetail.entry_key_wrapped_by_master as any,
+                                );
+                                if (entryKey) {
+                                    const wrappedForFriend = await encryptEntryKeyForFriend(
+                                        pendingAccept.userId,
+                                        entryKey,
+                                    );
+                                    if (wrappedForFriend) {
+                                        await api.createShare({
+                                            entry_id: entry.entry_id,
+                                            to_user_id: pendingAccept.userId,
+                                            entry_key_wrapped_for_recipient: wrappedForFriend,
+                                        });
+                                    }
+                                }
+                            }
+                        } catch {
+                            // Skip
+                        }
+                    }
+                } catch {
+                    // Best-effort
+                }
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Operation failed");
+        } finally {
+            setVerifyModal(null);
+            setPendingAccept(null);
+            setPendingSend(null);
+            setVerifyLoading(false);
+        }
+    }, [verifyModal, pendingSend, pendingAccept, state, loadData]);
+
+    // ── Accept (Phase 1: compute shared secret, show verification) ─────
+
     const handleAccept = async (requestId: string, fromUserId: string) => {
         setAcceptingId(requestId);
         setError(null);
@@ -78,6 +209,7 @@ function FriendsContent() {
                 encryptWithSharedSecret,
                 storeSharedSecret,
             } = await import("@/lib/crypto/friends");
+            const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
 
             // Derive our X25519 key agreement private key from master key
             const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
@@ -96,8 +228,19 @@ function FriendsContent() {
                 senderIdentity.signing_public_key_b64,
             );
 
-            // Store shared secret locally BEFORE accepting
-            await storeSharedSecret(fromUserId, sharedSecret);
+            // Store shared secret locally AND upload wrapped copy to server
+            await storeSharedSecret(fromUserId, sharedSecret, state.masterKey);
+
+            // Compute verification words
+            const mySigningPkB64 = sodium.to_base64(
+                identitySigningKeyPair.publicKey,
+                sodium.base64_variants.ORIGINAL,
+            );
+            const words = await computeVerificationWords(
+                mySigningPkB64,
+                senderIdentity.signing_public_key_b64,
+                sharedSecret,
+            );
 
             // Generate our own ephemeral key pair for the reply handshake
             const replyEphemeral = await generateEphemeralKeyPair();
@@ -126,62 +269,167 @@ function FriendsContent() {
                 sodium.base64_variants.ORIGINAL,
             );
 
-            // Post reply handshake message (matches Step 10 in the test)
-            await api.postHandshakeMessage(requestId, {
-                type: "handshake-v1",
-                sender_identity_version: 1,
-                sender_ephemeral_public_key_b64: replyEphemeralPubB64,
-                payload_cipher: replyCipher,
-                signature_b64: replySignatureB64,
+            // Store pending accept data and show verification modal
+            const displayName = incomingMsg.handshake_message.type === "handshake-v1"
+                ? (senderIdentity as any).display_name || "User"
+                : "User";
+            setPendingAccept({
+                requestId,
+                userId: fromUserId,
+                displayName,
+                replyEphemeralPubB64,
+                replyCipher,
+                replySignatureB64,
             });
-
-            // Now accept the friend request
-            await api.acceptRequest(requestId);
-
-            setRequests((prev) => prev.filter((r) => r.friend_request_id !== requestId));
-            await loadData();
-
-            // After accepting, reshare all existing "friends"-visibility entries with this new friend
-            try {
-                const entriesRes = await api.getEntries();
-                const friendEntries = (entriesRes.entries || []).filter(
-                    (e: any) => e.visibility === "friends",
-                );
-
-                for (const entry of friendEntries) {
-                    try {
-                        const entryDetail = await api.getEntry(entry.entry_id);
-                        if (entryDetail.entry_key_wrapped_by_master) {
-                            const { unwrapEntryKey } = await import("@/lib/crypto/entries");
-                            const { encryptEntryKeyForFriend } = await import("@/lib/crypto/friends");
-                            const entryKey = await unwrapEntryKey(
-                                state.masterKey!,
-                                entryDetail.entry_key_wrapped_by_master as any,
-                            );
-                            if (entryKey) {
-                                const wrappedForFriend = await encryptEntryKeyForFriend(fromUserId, entryKey);
-                                if (wrappedForFriend) {
-                                    await api.createShare({
-                                        entry_id: entry.entry_id,
-                                        to_user_id: fromUserId,
-                                        entry_key_wrapped_for_recipient: wrappedForFriend,
-                                    });
-                                }
-                            }
-                        }
-                    } catch {
-                        // Skip entries that fail to reshare
-                    }
-                }
-            } catch {
-                // Reshare is best-effort
-            }
+            setVerifyModal({
+                type: "accept",
+                userId: fromUserId,
+                displayName,
+                words,
+            });
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to accept request");
+            setError(err instanceof Error ? err.message : "Failed to compute shared secret");
         } finally {
             setAcceptingId(null);
         }
     };
+
+    // ── Send Friend Request (Phase 1: compute, show verification) ──────
+
+    const handleAddFriend = useCallback(async (userId: string) => {
+        setAddingFriend(userId);
+        setError(null);
+        try {
+            // Get recipient's crypto identity
+            const recipientIdentity = await api.getUserIdentity(userId);
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+
+            const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
+            const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+
+            if (state.stage !== "authenticated" || !state.masterKey) {
+                throw new Error("Master key required for key agreement");
+            }
+
+            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
+            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
+            const signingPrivateKey = identitySigningKeyPair.privateKey;
+
+            // Single DH key agreement with recipient's identity key
+            const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
+                await performSenderKeyAgreement(
+                    keyAgreementPrivateKey,
+                    signingPrivateKey,
+                    recipientIdentity.key_agreement_public_key_b64,
+                );
+
+            // Store shared secret locally AND upload wrapped copy to server
+            await storeSharedSecret(userId, sharedSecret, state.masterKey);
+
+            // Compute verification words
+            const mySigningPkB64 = sodium.to_base64(
+                identitySigningKeyPair.publicKey,
+                sodium.base64_variants.ORIGINAL,
+            );
+            const words = await computeVerificationWords(
+                mySigningPkB64,
+                recipientIdentity.signing_public_key_b64,
+                sharedSecret,
+            );
+
+            // Build payload (will be sent on confirm)
+            const payload: import("@/lib/api").CreateFriendRequestRequest = {
+                to_user_id: userId,
+                using_prekey: {
+                    prekey_id: 1,
+                    recipient_identity_version: recipientIdentity.identity_version,
+                },
+                handshake_message: {
+                    type: "handshake-v1",
+                    sender_identity_version: 1,
+                    sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
+                    payload_cipher: payloadCipher,
+                    signature_b64: signatureB64,
+                },
+            };
+
+            // Get display name from search results
+            const user = searchResults?.find((u) => u.user_id === userId);
+            const displayName = user?.display_name || recipientIdentity.signing_public_key_b64.slice(0, 8);
+
+            setPendingSend({ userId, displayName, payload });
+            setVerifyModal({ type: "send", userId, displayName, words });
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to send friend request");
+        } finally {
+            setAddingFriend(null);
+        }
+    }, [state, searchResults]);
+
+    // ── View Security Code (for existing friends) ─────────────────────
+
+    const handleShowSecurityCode = useCallback(async (userId: string, displayName: string) => {
+        setError(null);
+        try {
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+
+            const { loadSharedSecret } = await import("@/lib/crypto/friends");
+            const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+
+            if (state.stage !== "authenticated" || !state.masterKey) {
+                throw new Error("Master key required");
+            }
+
+            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
+            const mySigningPkB64 = sodium.to_base64(
+                identitySigningKeyPair.publicKey,
+                sodium.base64_variants.ORIGINAL,
+            );
+
+            // Get friend's identity from server
+            const friendIdentity = await api.getUserIdentity(userId);
+
+            // Try to load stored shared secret (may not exist for old friendships)
+            const sharedSecret = await loadSharedSecret(userId, state.masterKey);
+            let words: string[];
+            if (sharedSecret) {
+                // Full verification with shared secret (new friendships)
+                words = await computeVerificationWords(
+                    mySigningPkB64,
+                    friendIdentity.signing_public_key_b64,
+                    sharedSecret,
+                );
+            } else {
+                // Fallback: only use identity keys (old friendships)
+                // Hash = SHA256(sort(my_pk, their_pk)), still detects key tampering
+                const { fromBase64 } = await import("@/lib/crypto/utils");
+                const myPk = fromBase64(mySigningPkB64);
+                const theirPk = fromBase64(friendIdentity.signing_public_key_b64);
+                // Simple byte comparison for deterministic ordering
+                const input = new Uint8Array(64);
+                const cmp = myPk[0] - theirPk[0] || myPk[1] - theirPk[1] || myPk[2] - theirPk[2];
+                if (cmp <= 0) {
+                    input.set(myPk, 0);
+                    input.set(theirPk, 32);
+                } else {
+                    input.set(theirPk, 0);
+                    input.set(myPk, 32);
+                }
+                const hash = sodium.crypto_generichash(32, input, null);
+                const { WORD_LIST } = await import("@/lib/crypto/verifyFriend");
+                words = [];
+                for (let i = 0; i < 6; i++) {
+                    words.push(WORD_LIST[hash[i]]);
+                }
+            }
+
+            setVerifyModal({ type: "view", userId, displayName, words });
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to compute security code");
+        }
+    }, [state]);
 
     const handleReject = async (requestId: string) => {
         try {
@@ -203,63 +451,6 @@ function FriendsContent() {
             setRemoveConfirm(null);
         }
     };
-
-    const handleAddFriend = useCallback(async (userId: string) => {
-        setAddingFriend(userId);
-        setError(null);
-        try {
-            // Get recipient's crypto identity (doesn't consume a prekey)
-            const recipientIdentity = await api.getUserIdentity(userId);
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
-            const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
-
-            if (state.stage !== "authenticated" || !state.masterKey) {
-                throw new Error("Master key required for key agreement");
-            }
-
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
-
-            // Single DH key agreement with recipient's identity key (matches test Step 6→7)
-            const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
-                await performSenderKeyAgreement(
-                    keyAgreementPrivateKey,
-                    signingPrivateKey,
-                    recipientIdentity.key_agreement_public_key_b64,
-                );
-
-            // Store shared secret locally before sending request
-            await storeSharedSecret(userId, sharedSecret);
-
-            // Build payload matching the test's friend request format
-            const payload = {
-                to_user_id: userId,
-                using_prekey: {
-                    prekey_id: 1,
-                    recipient_identity_version: recipientIdentity.identity_version,
-                },
-                handshake_message: {
-                    type: "handshake-v1" as const,
-                    sender_identity_version: 1,
-                    sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
-                    payload_cipher: payloadCipher,
-                    signature_b64: signatureB64,
-                },
-            };
-
-            await api.sendRequest(payload);
-
-            setSearchResults((prev) => prev?.filter((u) => u.user_id !== userId) || null);
-            setError("Friend request sent!");
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to send friend request");
-        } finally {
-            setAddingFriend(null);
-        }
-    }, [state]);
 
     const handleSearch = useCallback(async () => {
         const email = searchQuery.trim();
@@ -306,6 +497,8 @@ function FriendsContent() {
                         {error}
                     </div>
                 )}
+
+                {/* Search */}
                 <div className="flex gap-2 mb-8">
                     <div className="relative flex-1">
                         <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
@@ -330,6 +523,7 @@ function FriendsContent() {
                     </Button>
                 </div>
 
+                {/* Search Results */}
                 {searchResults !== null && (
                     <div className="mb-8">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
@@ -361,7 +555,7 @@ function FriendsContent() {
                                             onClick={() => handleAddFriend(user.user_id)}
                                             loading={addingFriend === user.user_id}
                                         >
-                                            {addingFriend === user.user_id ? "Sending..." : "Add Friend"}
+                                            {addingFriend === user.user_id ? "Computing..." : "Add Friend"}
                                         </Button>
                                     </div>
                                 ))}
@@ -370,6 +564,7 @@ function FriendsContent() {
                     </div>
                 )}
 
+                {/* Incoming Requests */}
                 {requests.length > 0 && (
                     <div className="mb-12">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
@@ -405,7 +600,7 @@ function FriendsContent() {
                                             loading={acceptingId === req.friend_request_id}
                                             leftIcon={<Check className="h-4 w-4" />}
                                         >
-                                            {t("friends.accept")}
+                                            {acceptingId === req.friend_request_id ? "Verifying..." : t("friends.accept")}
                                         </Button>
                                         <Button
                                             variant="ghost"
@@ -422,6 +617,7 @@ function FriendsContent() {
                     </div>
                 )}
 
+                {/* Friend List */}
                 <div>
                     <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                         <Users className="h-5 w-5 text-purple-500" />
@@ -449,25 +645,35 @@ function FriendsContent() {
                                     key={f.friendship_id}
                                     className="bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all"
                                 >
-                                    <div className="flex items-center justify-between">
-                                        <div className="flex items-center gap-3">
-                                            <div className="h-10 w-10 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold">
+                                    <div className="flex items-start justify-between">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <div className="h-10 w-10 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold shrink-0">
                                                 {f.user.display_name?.[0]?.toUpperCase() || "?"}
                                             </div>
-                                            <div>
-                                                <p className="font-medium text-zinc-900 dark:text-zinc-100">{f.user.display_name}</p>
+                                            <div className="min-w-0">
+                                                <p className="font-medium text-zinc-900 dark:text-zinc-100 truncate">{f.user.display_name}</p>
                                                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
                                                     {t("friends.friend_list")} · {formatDate(f.created_at)}
                                                 </p>
                                             </div>
                                         </div>
-                                        <button
-                                            onClick={() => setRemoveConfirm(f.friendship_id)}
-                                            className="p-2 text-zinc-400 hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
-                                            aria-label={t("friends.remove")}
-                                        >
-                                            <UserX className="h-4 w-4" />
-                                        </button>
+                                        <div className="flex items-center gap-1 shrink-0">
+                                            <button
+                                                onClick={() => handleShowSecurityCode(f.user.user_id, f.user.display_name)}
+                                                className="p-2 text-zinc-400 hover:text-purple-500 transition-colors rounded-lg hover:bg-purple-50 dark:hover:bg-purple-900/20"
+                                                aria-label="Security Code"
+                                                title="Show verification code"
+                                            >
+                                                <Shield className="h-4 w-4" />
+                                            </button>
+                                            <button
+                                                onClick={() => setRemoveConfirm(f.friendship_id)}
+                                                className="p-2 text-zinc-400 hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
+                                                aria-label={t("friends.remove")}
+                                            >
+                                                <UserX className="h-4 w-4" />
+                                            </button>
+                                        </div>
                                     </div>
                                 </div>
                             ))}
@@ -476,6 +682,18 @@ function FriendsContent() {
                 </div>
             </div>
 
+            {/* Verification Modal */}
+            <VerifyFriendModal
+                open={verifyModal !== null}
+                displayName={verifyModal?.displayName || ""}
+                words={verifyModal?.words || []}
+                loading={verifyLoading}
+                readonly={verifyModal?.type === "view"}
+                onConfirm={handleVerifyConfirm}
+                onCancel={handleVerifyCancel}
+            />
+
+            {/* Remove Friend Confirmation */}
             <ConfirmModal
                 open={!!removeConfirm}
                 onClose={() => setRemoveConfirm(null)}

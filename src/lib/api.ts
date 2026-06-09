@@ -455,6 +455,24 @@ export interface StatusOk {
 // API client
 // ---------------------------------------------------------------------------
 
+// Friend Secrets
+export interface WrappedSecret {
+  ciphertext_b64: string;
+  alg: string;
+  nonce_b64: string;
+  version: number;
+}
+
+export interface FriendSecretItem {
+  friend_user_id: string;
+  wrapped_secret: WrappedSecret;
+  created_at: string;
+}
+
+export interface ListFriendSecretsResponse {
+  secrets: FriendSecretItem[];
+}
+
 export const api = {
   // ── Auth ────────────────────────────────────────────────────────────────
 
@@ -870,6 +888,28 @@ export const api = {
   deleteTelegramWebhook: async (): Promise<{ ok: boolean; description: string }> => {
     return request('/admin/telegram/delete-webhook', {
       method: 'POST',
+    });
+  },
+
+  // ── Friend Secrets ─────────────────────────────────────────────────────
+
+  /** List all wrapped shared secrets for the current user */
+  getFriendSecrets: async (): Promise<ListFriendSecretsResponse> => {
+    return request('/friend-secrets');
+  },
+
+  /** Upload or update a wrapped shared secret for a friend */
+  putFriendSecret: async (friendUserId: string, wrapped_secret: WrappedSecret): Promise<void> => {
+    return request('/friend-secrets', {
+      method: 'PUT',
+      body: JSON.stringify({ friend_user_id: friendUserId, wrapped_secret }),
+    });
+  },
+
+  /** Delete a wrapped shared secret (e.g. when removing a friend) */
+  deleteFriendSecret: async (friendUserId: string): Promise<void> => {
+    return request(`/friend-secrets/${friendUserId}`, {
+      method: 'DELETE',
     });
   },
 

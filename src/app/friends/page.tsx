@@ -8,6 +8,7 @@ import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { api, ApiOfflineError, FriendshipListItem, FriendRequestIncomingItem, UserSummary } from "@/lib/api";
+import { formatDate } from "@/lib/formatDate";
 
 function FriendsContent() {
     const { t } = useTranslation();
@@ -392,7 +393,7 @@ function FriendsContent() {
                                             <p className="font-medium text-zinc-900 dark:text-zinc-100">{req.from_user.display_name}</p>
                                             <p className="text-xs text-zinc-500 dark:text-zinc-400 flex items-center gap-1">
                                                 <Clock className="h-3 w-3" />
-                                                {new Date(req.created_at).toLocaleDateString()}
+                                                {formatDate(req.created_at)}
                                             </p>
                                         </div>
                                     </div>
@@ -456,7 +457,7 @@ function FriendsContent() {
                                             <div>
                                                 <p className="font-medium text-zinc-900 dark:text-zinc-100">{f.user.display_name}</p>
                                                 <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                                                    {t("friends.friend_list")} · {new Date(f.created_at).toLocaleDateString()}
+                                                    {t("friends.friend_list")} · {formatDate(f.created_at)}
                                                 </p>
                                             </div>
                                         </div>

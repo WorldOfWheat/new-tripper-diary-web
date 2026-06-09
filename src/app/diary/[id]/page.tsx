@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, Loader2, AlertTriangle, X } from "lucide-react";
+import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, Loader2, AlertTriangle, X, Clock } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { api, ApiEntryDetail } from "@/lib/api";
 import type { CipherEnvelope } from "@/lib/crypto/types";
+import { formatDate } from "@/lib/formatDate";
 import { unwrapEntryKey, decryptEntryPayload } from "@/lib/crypto/entries";
 
 export default function DiaryViewPage() {
@@ -269,7 +270,7 @@ export default function DiaryViewPage() {
                                 {entry.starred && <Star className="h-5 w-5 text-yellow-500 fill-current" />}
                                 <div className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
                                     <Calendar className="h-4 w-4" />
-                                    {new Date(entry.occurred_on || entry.created_at).toLocaleDateString()}
+                                    {formatDate(entry.occurred_on || entry.created_at)}
                                 </div>
                             </div>
                             {isOwnEntry && (

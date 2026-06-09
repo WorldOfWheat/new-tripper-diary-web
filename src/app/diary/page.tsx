@@ -7,6 +7,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { api, ApiEntrySummary } from "@/lib/api";
+import { formatDate } from "@/lib/formatDate";
 import { exportAllEntriesAsZip, downloadBlob } from "@/lib/exportArchive";
 import type { ExportProgress } from "@/lib/exportArchive";
 
@@ -343,7 +344,7 @@ export default function DiaryListPage() {
                                         {entry.starred && <Star className="h-4 w-4 text-yellow-500 fill-current flex-shrink-0" />}
                                     </div>
                                     <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                                        {new Date(entry.occurred_on || entry.created_at).toLocaleDateString()}
+                                        {formatDate(entry.occurred_on || entry.created_at)}
                                     </p>
                                     <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-1">
                                         {entry.word_count ?? 0} words

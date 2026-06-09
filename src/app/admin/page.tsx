@@ -7,6 +7,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { api } from "@/lib/api";
+import { formatDate } from "@/lib/formatDate";
 
 interface AdminUser {
     user_id: string;
@@ -295,7 +296,7 @@ export default function AdminPage() {
                                                     {user.entry_count}
                                                 </td>
                                                 <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
-                                                    {new Date(user.created_at).toLocaleDateString()}
+                                                    {formatDate(user.created_at)}
                                                 </td>
                                                 <td className="px-4 py-3 text-right">
                                                     <div className="flex items-center justify-end gap-1">

@@ -522,6 +522,16 @@ export const api = {
     return request('/me/login-history');
   },
 
+  /** Request a Telegram verification code */
+  requestTelegramLink: async (): Promise<{ code: string; bot_username: string; expires_at: string }> => {
+    return request('/me/telegram/request-link', { method: 'POST' });
+  },
+
+  /** Check Telegram linking status */
+  getTelegramLinkStatus: async (): Promise<{ linked: boolean; chat_id: string | null }> => {
+    return request('/me/telegram/status');
+  },
+
   // ── Master Key ──────────────────────────────────────────────────────────
 
   /** Get a challenge for master key verification */

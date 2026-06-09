@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe } from "lucide-react";
+import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -24,6 +24,13 @@ export default function SettingsPage() {
     const [registering, setRegistering] = useState(false);
     const [loginRecords, setLoginRecords] = useState<LoginRecord[]>([]);
     const [loadingHistory, setLoadingHistory] = useState(true);
+    const [telegramLinked, setTelegramLinked] = useState(false);
+    const [telegramChatId, setTelegramChatId] = useState<string | null>(null);
+    const [telegramCode, setTelegramCode] = useState<string | null>(null);
+    const [telegramBotUsername, setTelegramBotUsername] = useState<string>("");
+    const [telegramLoading, setTelegramLoading] = useState(true);
+    const [telegramGenerating, setTelegramGenerating] = useState(false);
+    const [copied, setCopied] = useState(false);
 
     // Redirect to login if not authenticated
     useEffect(() => {
@@ -41,6 +48,42 @@ export default function SettingsPage() {
                 .finally(() => setLoadingHistory(false));
         }
     }, [state.stage]);
+
+    // Fetch Telegram linking status
+    useEffect(() => {
+        if (state.stage === "authenticated" || state.stage === "oauth_done") {
+            api.getTelegramLinkStatus()
+                .then((data) => {
+                    setTelegramLinked(data.linked);
+                    setTelegramChatId(data.chat_id);
+                })
+                .catch(() => { })
+                .finally(() => setTelegramLoading(false));
+        }
+    }, [state.stage]);
+
+    const handleTelegramLink = useCallback(async () => {
+        setTelegramGenerating(true);
+        setStatus(null);
+        try {
+            const data = await api.requestTelegramLink();
+            setTelegramCode(data.code);
+            setTelegramBotUsername(data.bot_username);
+            setCopied(false);
+        } catch (err: any) {
+            setStatus({ type: "error", message: err.message || "Failed to generate link code" });
+        } finally {
+            setTelegramGenerating(false);
+        }
+    }, [t]);
+
+    const handleCopyCode = useCallback(() => {
+        if (telegramCode) {
+            navigator.clipboard.writeText(`/link ${telegramCode}`).catch(() => { });
+            setCopied(true);
+            setTimeout(() => setCopied(false), 2000);
+        }
+    }, [telegramCode]);
 
     const handleRegisterPasskey = useCallback(async () => {
         setRegistering(true);
@@ -169,6 +212,88 @@ export default function SettingsPage() {
                             {registering ? t("common.loading") : t("settings.passkey.register")}
                         </Button>
                     </div>
+                </div>
+
+                {/* Telegram Notification Card */}
+                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                    <div className="flex items-center gap-3 mb-4">
+                        <div className="h-10 w-10 rounded-lg bg-sky-500/20 flex items-center justify-center">
+                            <MessageCircle className="h-5 w-5 text-sky-300" />
+                        </div>
+                        <div>
+                            <h2 className="text-lg font-semibold text-white">{t("settings.telegram.title")}</h2>
+                            <p className="text-sm text-white/50">{t("settings.telegram.desc")}</p>
+                        </div>
+                    </div>
+
+                    {telegramLoading ? (
+                        <div className="flex items-center justify-center py-8">
+                            <div className="h-6 w-6 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                        </div>
+                    ) : telegramLinked ? (
+                        <div className="space-y-4">
+                            <div className="flex items-center gap-3 p-4 rounded-xl bg-green-500/10 border border-green-400/20">
+                                <CheckCircle className="h-5 w-5 text-green-400 flex-shrink-0" />
+                                <div>
+                                    <p className="text-green-200 text-sm font-medium">{t("settings.telegram.linked")}</p>
+                                    {telegramChatId && (
+                                        <p className="text-green-300/60 text-xs font-mono mt-1">Chat ID: {telegramChatId}</p>
+                                    )}
+                                </div>
+                            </div>
+                            <p className="text-white/60 text-sm">
+                                {t("settings.telegram.notifications_active")}
+                            </p>
+                        </div>
+                    ) : telegramCode ? (
+                        <div className="space-y-4">
+                            <p className="text-white/60 text-sm leading-relaxed">
+                                {t("settings.telegram.instructions")}
+                            </p>
+                            <div className="flex flex-col items-center gap-3 p-4 rounded-xl bg-white/5 border border-white/10">
+                                <p className="text-white/70 text-sm">
+                                    1. Open Telegram and search for <span className="text-cyan-300 font-mono">@{telegramBotUsername}</span>
+                                </p>
+                                <p className="text-white/70 text-sm">
+                                    2. Send the following command to the bot:
+                                </p>
+                                <div className="flex items-center gap-2 w-full">
+                                    <code className="flex-1 p-3 rounded-lg bg-black/30 text-cyan-300 font-mono text-sm text-center border border-white/10 select-all">
+                                        /link {telegramCode}
+                                    </code>
+                                    <Button
+                                        variant="secondary"
+                                        size="sm"
+                                        onClick={handleCopyCode}
+                                        className="bg-white/10 text-white hover:bg-white/20 border border-white/30 flex-shrink-0"
+                                        leftIcon={copied ? <CheckCircle className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                                    >
+                                        {copied ? t("common.copied") : t("common.copy")}
+                                    </Button>
+                                </div>
+                            </div>
+                            <p className="text-white/40 text-xs text-center">
+                                {t("settings.telegram.code_expires")}
+                            </p>
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            <p className="text-white/60 text-sm leading-relaxed">
+                                {t("settings.telegram.not_linked")}
+                            </p>
+                            <Button
+                                variant="secondary"
+                                size="lg"
+                                onClick={handleTelegramLink}
+                                loading={telegramGenerating}
+                                disabled={telegramGenerating}
+                                className="w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
+                                leftIcon={<MessageCircle className="h-5 w-5" />}
+                            >
+                                {telegramGenerating ? t("common.loading") : t("settings.telegram.link_button")}
+                            </Button>
+                        </div>
+                    )}
                 </div>
 
                 {/* Login History Card */}

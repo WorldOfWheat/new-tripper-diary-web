@@ -4,8 +4,8 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { api } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
-import { encryptPrivateKey } from "@/lib/crypto/identity";
-import { toBase64 } from "@/lib/crypto/utils";
+import { decryptPrivateKey, encryptPrivateKey } from "@/lib/crypto/identity";
+import { fromBase64, toBase64 } from "@/lib/crypto/utils";
 import { generatePrekeys, signPrekeyPublic } from "@/lib/crypto/prekeys";
 
 /* ------------------------------------------------------------------ */
@@ -26,6 +26,7 @@ export interface AuthContextValue {
     registerPasskey: () => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
     verifyMasterPassword: (password: string) => Promise<void>;
+    refillPrekeys: () => Promise<void>;
     logout: () => void;
 }
 
@@ -371,6 +372,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
+    /** Refill prekeys if the pool is running low (auto-triggered on mount) */
+    const refillPrekeys = useCallback(async () => {
+        const current = stateRef.current;
+        if (current.stage !== "authenticated" || !current.masterKey) return;
+
+        try {
+            // Check remaining prekeys
+            const status = await api.getPrekeyStatus();
+            if (status.remaining_one_time_prekeys >= 10) return; // Still enough
+
+            // Need identity signing private key to sign new prekeys
+            const identity = await api.getCryptoIdentity();
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+
+            const signingPrivateKey = await decryptPrivateKey(current.masterKey, identity.private_keys_wrapped_by_master);
+
+            const prekeys = await generatePrekeys(status.remaining_one_time_prekeys + 1, 50);
+            const signedPrekeys = [];
+            for (const pk of prekeys) {
+                const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
+                signedPrekeys.push({
+                    prekey_id: pk.id,
+                    public_key_b64: toBase64(pk.publicKey),
+                    signature_b64: signature,
+                });
+            }
+
+            await api.uploadPrekeys({
+                identity_version: identity.identity_version,
+                prekeys: signedPrekeys,
+            });
+
+            console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys`);
+        } catch (err) {
+            console.warn("Auto-refill prekeys failed:", err);
+        }
+    }, []);
+
+    /* ---------- Auto prekey refill on mount ---------- */
+    useEffect(() => {
+        const current = stateRef.current;
+        if (current.stage === "authenticated" && current.masterKey) {
+            refillPrekeys();
+        }
+    }, [state.stage, refillPrekeys]);
+
     const logout = useCallback(async () => {
         // Clear session on client side; server will clear the httpOnly cookies via /auth/logout
         try {
@@ -530,8 +578,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const value = useMemo<AuthContextValue>(
-        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout }),
-        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout]
+        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, refillPrekeys, logout }),
+        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, refillPrekeys, logout]
     );
 
     return <AuthContext value={value}>{children}</AuthContext>;

@@ -1,32 +1,58 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { LogIn, Shield, Fingerprint } from "lucide-react";
+import { LogIn, Shield, Fingerprint, KeyRound } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
+import { api, OAuthProvider } from "@/lib/api";
 
 function LoginContent() {
     const { t } = useTranslation();
     const router = useRouter();
     const searchParams = useSearchParams();
     const { state, startOAuth, handleOAuthCallback, loginWithPasskey } = useAuth();
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<{ message: string; statusCode?: number } | null>(null);
+    const callbackAttempted = useRef(false);
+    const [oauthError, setOauthError] = useState<string | null>(null);
     const [callbacking, setCallbacking] = useState(false);
+    const [providers, setProviders] = useState<OAuthProvider[]>([]);
+    const [registrationEnabled, setRegistrationEnabled] = useState(true);
+    const [loadingProviders, setLoadingProviders] = useState(true);
 
-    // Handle OAuth callback
+    // Handle OAuth callback — runs at most once via callbackAttempted ref
     useEffect(() => {
         const code = searchParams.get("code");
-        const provider = searchParams.get("provider") || searchParams.get("state");
-        if (code && !callbacking) {
+        const rawState = searchParams.get("state");
+        const errParam = searchParams.get("error");
+        if (errParam) {
+            setOauthError(errParam);
+        }
+        // The state token is formatted as "provider:random_token" by the server
+        // If no explicit ?provider= param, extract it from the state
+        let provider = searchParams.get("provider");
+        if (!provider && rawState) {
+            const colonIdx = rawState.indexOf(":");
+            if (colonIdx > 0) {
+                provider = rawState.slice(0, colonIdx);
+            }
+        }
+        if (code && !callbackAttempted.current) {
+            callbackAttempted.current = true;
             setCallbacking(true);
-            handleOAuthCallback(provider || "google", code).catch((err) => {
-                setError(err instanceof Error ? err.message : "OAuth failed");
+            // Silently strip query params from URL without triggering React navigation
+            window.history.replaceState(null, "", "/auth/login");
+            handleOAuthCallback(provider || "google", code, rawState || undefined).catch((err: any) => {
+                const statusCode = (err as any).statusCode;
+                setError({
+                    message: err instanceof Error ? err.message : t("auth.login.oauth_failed"),
+                    statusCode,
+                });
                 setCallbacking(false);
             });
         }
-    }, [searchParams, callbacking, handleOAuthCallback]);
+    }, [searchParams, handleOAuthCallback]);
 
     // Redirect when OAuth is done and master key is verified
     useEffect(() => {
@@ -36,6 +62,17 @@ function LoginContent() {
             router.replace("/auth/master-key");
         }
     }, [state.stage, router]);
+
+    // Fetch available OAuth providers on mount
+    useEffect(() => {
+        api.getOAuthProviders()
+            .then((data) => {
+                setProviders(data.providers);
+                setRegistrationEnabled(data.registration_enabled);
+            })
+            .catch(() => { })
+            .finally(() => setLoadingProviders(false));
+    }, []);
 
     // Check if API URL is set
     const apiUrl = process.env.NEXT_PUBLIC_API_URL;
@@ -82,32 +119,53 @@ function LoginContent() {
                     <h2 className="text-xl font-semibold text-white text-center mb-2">{t("auth.login.title")}</h2>
                     <p className="text-white/60 text-center text-sm mb-8">{t("auth.login.subtitle")}</p>
 
+                    {oauthError && (
+                        <div className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm text-center" role="alert">
+                            {oauthError === "access_denied" ? t("auth.login.oauth_access_denied") : t("auth.login.oauth_failed")}
+                        </div>
+                    )}
                     {error && (
                         <div className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm text-center" role="alert">
-                            {error}
+                            <p>{error.message}</p>
+                            {error.statusCode === 403 && (
+                                <p className="text-xs text-red-300/70 mt-1">{t("auth.login.registration_disabled_hint")}</p>
+                            )}
                         </div>
                     )}
 
                     <div className="flex flex-col gap-4">
-                        <Button
-                            variant="secondary"
-                            size="lg"
-                            onClick={() => startOAuth("google")}
-                            className="w-full bg-white text-zinc-800 hover:bg-white/90"
-                            leftIcon={<LogIn className="h-5 w-5" />}
-                        >
-                            {t("auth.login.oauth.google")}
-                        </Button>
+                        {loadingProviders ? (
+                            <div className="flex justify-center py-4">
+                                <div className="h-6 w-6 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                            </div>
+                        ) : (
+                            <>
+                                {providers.map((provider) => {
+                                    const isKeycloak = provider.provider === "keycloak";
+                                    return (
+                                        <Button
+                                            key={provider.provider}
+                                            variant="secondary"
+                                            size="lg"
+                                            onClick={() => startOAuth(provider.provider)}
+                                            className={isKeycloak
+                                                ? "w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
+                                                : "w-full bg-white text-zinc-800 hover:bg-white/90"
+                                            }
+                                            leftIcon={isKeycloak ? <KeyRound className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
+                                        >
+                                            {t(`auth.login.oauth.${provider.provider}`)}
+                                        </Button>
+                                    );
+                                })}
 
-                        <Button
-                            variant="secondary"
-                            size="lg"
-                            onClick={() => startOAuth("github")}
-                            className="w-full bg-white text-zinc-800 hover:bg-white/90"
-                            leftIcon={<LogIn className="h-5 w-5" />}
-                        >
-                            {t("auth.login.oauth.github")}
-                        </Button>
+                                {registrationEnabled === false && (
+                                    <div className="text-center text-white/40 text-xs py-2">
+                                        New user registration is currently disabled.
+                                    </div>
+                                )}
+                            </>
+                        )}
 
                         <div className="relative my-2">
                             <div className="absolute inset-0 flex items-center">
@@ -121,7 +179,7 @@ function LoginContent() {
                         <Button
                             variant="secondary"
                             size="lg"
-                            onClick={() => loginWithPasskey().catch((err) => setError(err instanceof Error ? err.message : t("auth.login.passkey_error")))}
+                            onClick={() => loginWithPasskey().catch((err) => setError({ message: err instanceof Error ? err.message : t("auth.login.passkey_error") }))}
                             className="w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
                             leftIcon={<Fingerprint className="h-5 w-5" />}
                         >

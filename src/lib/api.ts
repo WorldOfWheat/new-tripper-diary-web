@@ -170,8 +170,23 @@ export interface MasterKeyVerifyResponse {
   valid: boolean;
 }
 
+export interface MasterKeyChangeRequest {
+  old_challenge_id: string;
+  old_proof_b64: string;
+  new_verifier: MasterKeyVerifierUpsertRequest;
+  new_private_keys_wrapped_by_master: CipherEnvelope;
+}
+
 // Crypto Identity
 export interface CryptoIdentityUpsertRequest {
+  identity_version: number;
+  signing_public_key_b64: string;
+  key_agreement_public_key_b64: string;
+  private_keys_wrapped_by_master: CipherEnvelope;
+  device_label: string;
+}
+
+export interface CryptoIdentityResponse {
   identity_version: number;
   signing_public_key_b64: string;
   key_agreement_public_key_b64: string;
@@ -557,6 +572,19 @@ export const api = {
 
   // ── Crypto Identity ────────────────────────────────────────────────────
 
+  /** Change master key (requires old challenge proof + new verifier + re-wrapped private keys) */
+  changeMasterKey: async (payload: MasterKeyChangeRequest): Promise<StatusOk> => {
+    return request('/me/master-key/change', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Get crypto identity (public keys + wrapped private keys) */
+  getCryptoIdentity: async (): Promise<CryptoIdentityResponse> => {
+    return request('/me/crypto-identity');
+  },
+
   /** Set crypto identity keys */
   setCryptoIdentity: async (payload: CryptoIdentityUpsertRequest): Promise<StatusOk> => {
     return request('/me/crypto-identity', {
@@ -823,6 +851,26 @@ export const api = {
   /** Read audit log entries (admin only, read-only) */
   getAuditLog: async (limit: number = 100): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
     return request(`/admin/audit-log?limit=${limit}`);
+  },
+
+  /** Get Telegram webhook status (admin only) */
+  getTelegramWebhookStatus: async (): Promise<{ configured: boolean; url: string | null; has_custom_certificate: boolean; pending_update_count: number; error: string | null }> => {
+    return request('/admin/telegram/webhook-status');
+  },
+
+  /** Set Telegram webhook URL (admin only) */
+  setTelegramWebhook: async (url: string): Promise<{ ok: boolean; description: string }> => {
+    return request('/admin/telegram/set-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+  },
+
+  /** Delete Telegram webhook (admin only) */
+  deleteTelegramWebhook: async (): Promise<{ ok: boolean; description: string }> => {
+    return request('/admin/telegram/delete-webhook', {
+      method: 'POST',
+    });
   },
 
   // ── Shares ──────────────────────────────────────────────────────────────

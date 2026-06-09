@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText } from "lucide-react";
+import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
@@ -23,7 +23,7 @@ interface AuditLogEntry {
     line: string;
 }
 
-type Tab = "users" | "audit-log";
+type Tab = "users" | "telegram" | "audit-log";
 
 export default function AdminPage() {
     const router = useRouter();
@@ -43,6 +43,60 @@ export default function AdminPage() {
     const [auditLoading, setAuditLoading] = useState(false);
     const [auditTotal, setAuditTotal] = useState(0);
     const [auditTruncated, setAuditTruncated] = useState(false);
+
+    // Telegram webhook state
+    const [webhookStatus, setWebhookStatus] = useState<{ configured: boolean; url: string | null; error: string | null } | null>(null);
+    const [webhookLoading, setWebhookLoading] = useState(false);
+    const [webhookSetting, setWebhookSetting] = useState(false);
+    const [webhookUrl, setWebhookUrl] = useState("");
+
+    const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+    const defaultWebhookUrl = `${API_URL}/api/v1/telegram/webhook`;
+
+    const loadWebhookStatus = useCallback(async () => {
+        setWebhookLoading(true);
+        setError(null);
+        try {
+            const data = await api.getTelegramWebhookStatus();
+            setWebhookStatus(data);
+            setWebhookUrl(data.url || defaultWebhookUrl);
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "";
+            setError(msg || "Failed to load webhook status");
+        } finally {
+            setWebhookLoading(false);
+        }
+    }, [defaultWebhookUrl]);
+
+    const handleSetWebhook = useCallback(async () => {
+        setWebhookSetting(true);
+        setError(null);
+        try {
+            const data = await api.setTelegramWebhook(webhookUrl);
+            if (data.ok) {
+                await loadWebhookStatus();
+            } else {
+                setError(data.description || "Failed to set webhook");
+            }
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to set webhook");
+        } finally {
+            setWebhookSetting(false);
+        }
+    }, [webhookUrl, loadWebhookStatus]);
+
+    const handleDeleteWebhook = useCallback(async () => {
+        setWebhookSetting(true);
+        setError(null);
+        try {
+            await api.deleteTelegramWebhook();
+            await loadWebhookStatus();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to delete webhook");
+        } finally {
+            setWebhookSetting(false);
+        }
+    }, [loadWebhookStatus]);
 
     const loadUsers = useCallback(async () => {
         setLoading(true);
@@ -194,6 +248,16 @@ export default function AdminPage() {
                     >
                         <ScrollText className="h-4 w-4" />
                         Audit Log
+                    </button>
+                    <button
+                        onClick={() => setActiveTab("telegram")}
+                        className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "telegram"
+                            ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
+                            }`}
+                    >
+                        <MessageCircle className="h-4 w-4" />
+                        Telegram
                     </button>
                 </div>
             </div>
@@ -372,6 +436,103 @@ export default function AdminPage() {
                                         ))}
                                     </pre>
                                 </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                {/* ── Telegram Tab ── */}
+                {activeTab === "telegram" && (
+                    <div>
+                        <div className="flex items-center justify-between mb-4">
+                            <div className="flex items-center gap-2">
+                                <MessageCircle className="h-5 w-5 text-zinc-500" />
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">Telegram Bot Webhook Configuration</p>
+                            </div>
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={loadWebhookStatus}
+                                leftIcon={<RefreshCw className="h-4 w-4" />}
+                                loading={webhookLoading}
+                            >
+                                Refresh
+                            </Button>
+                        </div>
+
+                        {/* Webhook status */}
+                        {webhookLoading ? (
+                            <div className="flex justify-center py-12">
+                                <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                            </div>
+                        ) : webhookStatus === null ? (
+                            <div className="flex justify-center py-8">
+                                <Button variant="secondary" onClick={loadWebhookStatus}>
+                                    Load Status
+                                </Button>
+                            </div>
+                        ) : (
+                            <div className="space-y-6">
+                                {/* Status card */}
+                                <div className={`rounded-xl p-5 border ${webhookStatus.configured
+                                    ? "bg-green-50 dark:bg-green-900/10 border-green-200 dark:border-green-800"
+                                    : "bg-amber-50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-800"
+                                    }`}>
+                                    <div className="flex items-center gap-3 mb-3">
+                                        <div className={`h-3 w-3 rounded-full ${webhookStatus.configured ? "bg-green-500" : "bg-amber-500"}`} />
+                                        <p className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                            {webhookStatus.configured ? "Webhook configured" : "Webhook not configured"}
+                                        </p>
+                                    </div>
+                                    {webhookStatus.url && (
+                                        <div className="flex items-center gap-2 mt-2">
+                                            <Globe className="h-4 w-4 text-zinc-400 flex-shrink-0" />
+                                            <code className="text-sm text-zinc-600 dark:text-zinc-400 truncate">{webhookStatus.url}</code>
+                                        </div>
+                                    )}
+                                    {webhookStatus.error && (
+                                        <p className="text-sm text-red-500 mt-2">{webhookStatus.error}</p>
+                                    )}
+                                </div>
+
+                                {/* Set webhook form */}
+                                <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 border border-zinc-200 dark:border-zinc-800">
+                                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-3">Set Webhook URL</h3>
+                                    <div className="flex gap-2">
+                                        <input
+                                            type="text"
+                                            value={webhookUrl}
+                                            onChange={(e) => setWebhookUrl(e.target.value)}
+                                            placeholder={defaultWebhookUrl}
+                                            className="flex-1 px-4 py-2.5 bg-zinc-50 dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-purple-400 text-zinc-900 dark:text-zinc-100"
+                                        />
+                                        <Button
+                                            variant="primary"
+                                            size="sm"
+                                            onClick={handleSetWebhook}
+                                            loading={webhookSetting}
+                                            disabled={webhookSetting || !webhookUrl}
+                                            leftIcon={<ExternalLink className="h-4 w-4" />}
+                                        >
+                                            Set
+                                        </Button>
+                                    </div>
+                                </div>
+
+                                {/* Delete webhook */}
+                                {webhookStatus.configured && (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={handleDeleteWebhook}
+                                        loading={webhookSetting}
+                                        disabled={webhookSetting}
+                                        className="text-red-500 border-red-300 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                        leftIcon={<Trash className="h-4 w-4" />}
+                                    >
+                                        Delete Webhook
+                                    </Button>
+                                )}
                             </div>
                         )}
                     </div>

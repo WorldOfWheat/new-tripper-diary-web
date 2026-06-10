@@ -1,20 +1,20 @@
 # ===== Stage 1: Dependencies =====
 FROM node:22-alpine AS deps
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10 --activate
 
 WORKDIR /app
 
-# Copy dependency manifests
-COPY package.json pnpm-lock.yaml ./
+# Copy dependency manifests and config
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 
-# Install dependencies (frozen lockfile ensures reproducible installs)
-RUN pnpm install --frozen-lockfile
+# Install dependencies (allow lockfile updates for pnpm version differences)
+RUN pnpm install --no-frozen-lockfile
 
 # ===== Stage 2: Build =====
 FROM node:22-alpine AS builder
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10 --activate
 
 WORKDIR /app
 
@@ -29,7 +29,7 @@ RUN pnpm run build
 # ===== Stage 3: Production =====
 FROM node:22-alpine AS production
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
+RUN corepack enable && corepack prepare pnpm@10 --activate
 
 WORKDIR /app
 

@@ -42,11 +42,11 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
         >
             <div
                 ref={contentRef}
-                className="relative w-full max-w-md mx-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-purple-200 dark:border-purple-800 animate-in zoom-in-95 duration-200"
+                className="relative w-full max-w-md mx-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl psychedelic-border animate-in zoom-in-95 duration-200"
             >
                 {title && (
                     <div className="flex items-center justify-between p-5 border-b border-purple-100 dark:border-purple-800/50">
-                        <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">{title}</h2>
+                        <h2 className="text-lg font-bold psychedelic-text">{title}</h2>
                         <button
                             onClick={onClose}
                             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"

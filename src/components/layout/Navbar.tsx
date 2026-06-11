@@ -9,6 +9,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
+import { PsychedelicLogo } from "@/components/ui/PsychedelicLogo";
 
 export function Navbar() {
     const { t } = useTranslation();
@@ -17,8 +18,14 @@ export function Navbar() {
     const { theme, setTheme } = useTheme();
     const [mobileOpen, setMobileOpen] = useState(false);
     const [isAdmin, setIsAdmin] = useState(false);
+    const [mounted, setMounted] = useState(false);
 
     const isAuth = state.stage === "authenticated";
+
+    // Prevent hydration mismatch for theme-dependent UI
+    useEffect(() => {
+        setMounted(true);
+    }, []);
 
     useEffect(() => {
         if (isAuth) {
@@ -32,6 +39,7 @@ export function Navbar() {
         { href: "/diary/wall", label: "Friends Wall", icon: UserCheck },
         { href: "/diary/public", label: "Public Wall", icon: Globe },
         { href: "/friends", label: t("nav.friends"), icon: Users },
+        { href: "/settings", label: t("nav.settings"), icon: Shield },
         { href: "/help", label: t("nav.help"), icon: HelpCircle },
         { href: "/about", label: t("nav.about"), icon: Info },
         { href: "/contact", label: t("nav.contact"), icon: Mail },
@@ -53,9 +61,7 @@ export function Navbar() {
                 <div className="flex h-16 items-center justify-between">
                     {/* Logo */}
                     <Link href="/" className="flex items-center gap-2 group" aria-label={t("app.name")}>
-                        <div className="h-8 w-8 rounded-lg psychedelic-bg flex items-center justify-center">
-                            <BookOpen className="h-5 w-5 text-white" />
-                        </div>
+                        <PsychedelicLogo size={32} />
                         <span className="text-lg font-bold psychedelic-text">{t("app.name")}</span>
                     </Link>
 
@@ -86,9 +92,9 @@ export function Navbar() {
                         <button
                             onClick={toggleTheme}
                             className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
-                            aria-label={theme === "dark" ? t("theme.light") : t("theme.dark")}
+                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : ""}
                         >
-                            {theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />}
+                            {mounted ? (theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />) : <div className="h-5 w-5" />}
                         </button>
 
                         {isAuth && (

@@ -2,16 +2,19 @@
 
 import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, Eye, EyeOff, Users, Globe } from "lucide-react";
+import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
+import { PsychedelicSpinner } from "@/components/ui/PsychedelicSpinner";
 import { api, computeSha256Base64 } from "@/lib/api";
+import { secureStorage } from "@/lib/storage";
 import type { CipherEnvelope } from "@/lib/crypto/types";
 import { generateEntryKey, wrapEntryKey, encryptEntryPayload } from "@/lib/crypto/entries";
 
 const DRAFT_KEY = "tripper_diary_draft";
+const FALLBACK_KEY_STORAGE = "tripper_fallback_master_key";
 
 interface Draft {
     title: string;
@@ -32,34 +35,31 @@ function encodeUtf8(str: string): Uint8Array {
     return new TextEncoder().encode(str);
 }
 
-const FALLBACK_KEY_STORAGE = "tripper_fallback_master_key";
-
 /** Gets a fallback "master key" (32 random bytes) when no real master key exists.
- *  The key is stored in localStorage so it persists for reading later. */
-function getFallbackMasterKey(): Uint8Array {
+ *  The key is stored in IndexedDB so it persists for reading later. */
+async function getFallbackMasterKey(): Promise<Uint8Array> {
     if (typeof window !== "undefined") {
-        const stored = localStorage.getItem(FALLBACK_KEY_STORAGE);
-        if (stored) {
-            try {
-                const hex = stored;
+        try {
+            const stored = await secureStorage.getItem(FALLBACK_KEY_STORAGE);
+            if (stored) {
                 const bytes = new Uint8Array(32);
                 for (let i = 0; i < 32; i++) {
-                    bytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+                    bytes[i] = parseInt(stored.slice(i * 2, i * 2 + 2), 16);
                 }
                 return bytes;
-            } catch {
-                // corrupted, regenerate
             }
+        } catch {
+            // corrupted, regenerate
         }
     }
     const key = new Uint8Array(32);
     crypto.getRandomValues(key);
-    // Store as hex in localStorage
+    // Store as hex in IndexedDB
     if (typeof window !== "undefined") {
         const hex = Array.from(key)
             .map((b) => b.toString(16).padStart(2, "0"))
             .join("");
-        localStorage.setItem(FALLBACK_KEY_STORAGE, hex);
+        await secureStorage.setItem(FALLBACK_KEY_STORAGE, hex);
     }
     return key;
 }
@@ -77,7 +77,7 @@ async function createEntryKey(
     masterKey: Uint8Array | null,
 ): Promise<{ entryKey: Uint8Array; entryKeyWrapped: CipherEnvelope }> {
     const entryKey = await generateEntryKey();
-    const effectiveKey = masterKey ?? getFallbackMasterKey();
+    const effectiveKey = masterKey ?? await getFallbackMasterKey();
     const entryKeyWrapped = await wrapEntryKey(effectiveKey, entryKey);
     return { entryKey, entryKeyWrapped };
 }
@@ -218,9 +218,9 @@ function EditorContent() {
         }
     }, [isEditing]);
 
-    // Auto-save draft to localStorage on changes
+    // Auto-save draft to localStorage on changes (disabled while saving)
     useEffect(() => {
-        if (!hasContent) return;
+        if (!hasContent || saving) return;
         const timer = setTimeout(() => {
             const draft: Draft = { title, content, date, starred, savedAt: new Date().toISOString() };
             localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
@@ -228,7 +228,7 @@ function EditorContent() {
             setTimeout(() => setDraftSaved(false), 2000);
         }, 1000);
         return () => clearTimeout(timer);
-    }, [title, content, date, starred, hasContent]);
+    }, [title, content, date, starred, hasContent, saving]);
 
     // Redirect to login if needed
     useEffect(() => {
@@ -239,7 +239,14 @@ function EditorContent() {
         }
     }, [state.stage, state, router]);
 
-    const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
+    // Count words: English words split by whitespace, CJK characters counted individually
+    const wordCount = content.trim() ? (() => {
+        const text = content.trim();
+        const cjkCount = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/g) || []).length;
+        const nonCjkText = text.replace(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/g, ' ');
+        const englishWords = nonCjkText.trim() ? nonCjkText.trim().split(/\s+/).length : 0;
+        return cjkCount + englishWords;
+    })() : 0;
     const charCount = content.length;
 
     const handleSave = useCallback(async () => {
@@ -333,11 +340,20 @@ function EditorContent() {
             await api.commitObjects(presignRes.upload_batch_id, allObjectIds);
 
             // 4. Create or update entry on server
+            // Count words: English words split by whitespace, CJK characters counted individually
+            const wordCount = content.trim() ? (() => {
+                const text = content.trim();
+                const cjkCount = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/g) || []).length;
+                const nonCjkText = text.replace(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/g, ' ');
+                const englishWords = nonCjkText.trim() ? nonCjkText.trim().split(/\s+/).length : 0;
+                return cjkCount + englishWords;
+            })() : 0;
             const entryPayload = {
                 title: title.trim() || "Untitled",
                 starred,
                 occurred_on: date,
                 visibility,
+                word_count: wordCount,
                 entry_key_wrapped_by_master: entryKeyWrapped ?? null,
                 payload_manifest_cipher: manifestCipher ?? null,
                 payload_objects: {
@@ -474,7 +490,7 @@ function EditorContent() {
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
             <div className="flex flex-1 items-center justify-center min-h-screen">
-                <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                <PsychedelicSpinner size={48} />
             </div>
         );
     }

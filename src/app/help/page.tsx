@@ -71,7 +71,7 @@ export default function HelpPage() {
                     {sections.map((section, i) => {
                         const Icon = section.icon;
                         return (
-                            <div key={i} className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border hover:scale-[1.01] transition-all">
+                            <div key={i} className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all">
                                 <div className="flex items-center gap-3 mb-4">
                                     <div className="h-12 w-12 rounded-xl psychedelic-bg flex items-center justify-center">
                                         <Icon className="h-6 w-6 text-white" />

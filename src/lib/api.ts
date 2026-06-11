@@ -1,4 +1,5 @@
 import { CipherEnvelope } from './crypto/types';
+import { secureStorage } from '@/lib/storage';
 
 export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -10,33 +11,11 @@ export class ApiOfflineError extends Error {
   }
 }
 
-const JWT_KEY = "tripper_jwt";
-const USER_KEY = "tripper_user";
-const TEST_AUTH_KEY = "tripper_test_auth";
-
-let token: string | null = null;
-
-export const setApiToken = (newToken: string | null) => {
-  token = newToken;
-};
-
-/** Check if test auth header should be sent (for E2E tests) */
-function getTestAuthEmail(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    return localStorage.getItem(TEST_AUTH_KEY);
-  } catch {
-    return null;
-  }
-}
-
 /** Clears stored session and redirects to login */
 function redirectToLogin() {
   if (typeof window !== "undefined") {
-    localStorage.removeItem(JWT_KEY);
-    localStorage.removeItem(USER_KEY);
+    secureStorage.clear().catch(() => { });
   }
-  token = null;
   // Use window.location to force full page reload and reset all React state
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/login")) {
     window.location.href = "/auth/login";
@@ -46,14 +25,6 @@ function redirectToLogin() {
 // Safe request wrapper that checks for offline states
 async function request(path: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers || {});
-  if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
-  }
-  // E2E test auth: if localStorage has test auth email, send it as header
-  const testEmail = getTestAuthEmail();
-  if (testEmail) {
-    headers.set('X-Test-Auth-Email', testEmail);
-  }
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
   }
@@ -62,6 +33,7 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
     const response = await fetch(`${API_URL}/api/v1${path}`, {
       ...options,
       headers,
+      credentials: 'include',
     });
 
     if (response.status === 401) {
@@ -71,7 +43,14 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
 
     if (!response.ok) {
       const errBody = await response.json().catch(() => ({}));
-      throw new Error(errBody?.error?.message || `API error: ${response.status}`);
+      // FastAPI wraps errors in detail: { detail: { error: { code, message } } }
+      const detail = errBody?.detail || errBody;
+      const errorMsg = detail?.error?.message || detail?.message || `API error: ${response.status}`;
+      const errorCode = detail?.error?.code || detail?.code || "unknown";
+      const err = new Error(errorMsg);
+      (err as any).statusCode = response.status;
+      (err as any).errorCode = errorCode;
+      throw err;
     }
 
     // Handle 204 No Content
@@ -106,18 +85,20 @@ export async function computeSha256Base64(bytes: Uint8Array): Promise<string> {
 
 // Auth
 export interface OAuthProvider {
-  provider: 'google' | 'github';
+  provider: 'google' | 'github' | 'keycloak';
   auth_url: string;
 }
 
 export interface OAuthProvidersResponse {
   providers: OAuthProvider[];
+  registration_enabled: boolean;
 }
 
 export interface OAuthCallbackRequest {
-  provider: 'google' | 'github';
+  provider: 'google' | 'github' | 'keycloak';
   code: string;
   redirect_uri: string;
+  state: string;
 }
 
 export interface UserSummary {
@@ -141,6 +122,7 @@ export interface RefreshTokenRequest {
 
 export interface RefreshTokenResponse {
   access_token: string;
+  refresh_token: string;
   expires_in: number;
 }
 
@@ -188,8 +170,23 @@ export interface MasterKeyVerifyResponse {
   valid: boolean;
 }
 
+export interface MasterKeyChangeRequest {
+  old_challenge_id: string;
+  old_proof_b64: string;
+  new_verifier: MasterKeyVerifierUpsertRequest;
+  new_private_keys_wrapped_by_master: CipherEnvelope;
+}
+
 // Crypto Identity
 export interface CryptoIdentityUpsertRequest {
+  identity_version: number;
+  signing_public_key_b64: string;
+  key_agreement_public_key_b64: string;
+  private_keys_wrapped_by_master: CipherEnvelope;
+  device_label: string;
+}
+
+export interface CryptoIdentityResponse {
   identity_version: number;
   signing_public_key_b64: string;
   key_agreement_public_key_b64: string;
@@ -236,6 +233,7 @@ export interface ApiEntrySummary {
   title: string;
   starred: boolean;
   occurred_on: string;
+  word_count?: number;
   created_at: string;
   updated_at: string;
 }
@@ -457,6 +455,24 @@ export interface StatusOk {
 // API client
 // ---------------------------------------------------------------------------
 
+// Friend Secrets
+export interface WrappedSecret {
+  ciphertext_b64: string;
+  alg: string;
+  nonce_b64: string;
+  version: number;
+}
+
+export interface FriendSecretItem {
+  friend_user_id: string;
+  wrapped_secret: WrappedSecret;
+  created_at: string;
+}
+
+export interface ListFriendSecretsResponse {
+  secrets: FriendSecretItem[];
+}
+
 export const api = {
   // ── Auth ────────────────────────────────────────────────────────────────
 
@@ -481,10 +497,49 @@ export const api = {
     });
   },
 
-  /** Logout current session */
-  logout: async (): Promise<StatusOk> => {
+  /** Logout current session — revoke the given refresh token */
+  logout: async (refreshToken?: string): Promise<StatusOk> => {
     return request('/auth/logout', {
       method: 'POST',
+      body: JSON.stringify({ refresh_token: refreshToken || null }),
+    });
+  },
+
+  // ── Passkey ─────────────────────────────────────────────────────────────
+
+  /** Check if passkey authentication is available */
+  passkeyStatus: async (): Promise<{ passkey_enabled: boolean }> => {
+    return request('/auth/passkey/status');
+  },
+
+  /** Begin passkey registration — returns creation options for the browser */
+  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: any }> => {
+    return request('/auth/passkey/register/begin', {
+      method: 'POST',
+      body: JSON.stringify({ display_name: displayName || 'My Passkey' }),
+    });
+  },
+
+  /** Complete passkey registration — send the browser's credential response */
+  passkeyRegisterComplete: async (credential: any): Promise<{ status: string }> => {
+    return request('/auth/passkey/register/complete', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
+    });
+  },
+
+  /** Begin passkey login — returns challenge options for the browser */
+  passkeyLoginBegin: async (): Promise<{ challenge_id: string; request_options: any }> => {
+    return request('/auth/passkey/login/begin', {
+      method: 'POST',
+    });
+  },
+
+  /** Complete passkey login — send the browser's credential response, get JWT tokens */
+  passkeyLoginComplete: async (credential: any): Promise<OAuthCallbackResponse> => {
+    return request('/auth/passkey/login/complete', {
+      method: 'POST',
+      body: JSON.stringify({ credential }),
     });
   },
 
@@ -493,6 +548,21 @@ export const api = {
   /** Get current user profile */
   getMe: async (): Promise<MeResponse> => {
     return request('/me');
+  },
+
+  /** Get login history */
+  getLoginHistory: async (): Promise<{ records: { id: string; ip_address: string; auth_method: string; created_at: string }[] }> => {
+    return request('/me/login-history');
+  },
+
+  /** Request a Telegram verification code */
+  requestTelegramLink: async (): Promise<{ code: string; bot_username: string; expires_at: string }> => {
+    return request('/me/telegram/request-link', { method: 'POST' });
+  },
+
+  /** Check Telegram linking status */
+  getTelegramLinkStatus: async (): Promise<{ linked: boolean; chat_id: string | null }> => {
+    return request('/me/telegram/status');
   },
 
   // ── Master Key ──────────────────────────────────────────────────────────
@@ -519,6 +589,19 @@ export const api = {
   },
 
   // ── Crypto Identity ────────────────────────────────────────────────────
+
+  /** Change master key (requires old challenge proof + new verifier + re-wrapped private keys) */
+  changeMasterKey: async (payload: MasterKeyChangeRequest): Promise<StatusOk> => {
+    return request('/me/master-key/change', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Get crypto identity (public keys + wrapped private keys) */
+  getCryptoIdentity: async (): Promise<CryptoIdentityResponse> => {
+    return request('/me/crypto-identity');
+  },
 
   /** Set crypto identity keys */
   setCryptoIdentity: async (payload: CryptoIdentityUpsertRequest): Promise<StatusOk> => {
@@ -779,6 +862,53 @@ export const api = {
   /** Delete a public entry (admin only) */
   deletePublicEntry: async (entryId: string): Promise<StatusOk> => {
     return request(`/admin/entries/${entryId}`, {
+      method: 'DELETE',
+    });
+  },
+
+  /** Read audit log entries (admin only, read-only) */
+  getAuditLog: async (limit: number = 100): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
+    return request(`/admin/audit-log?limit=${limit}`);
+  },
+
+  /** Get Telegram webhook status (admin only) */
+  getTelegramWebhookStatus: async (): Promise<{ configured: boolean; url: string | null; has_custom_certificate: boolean; pending_update_count: number; error: string | null }> => {
+    return request('/admin/telegram/webhook-status');
+  },
+
+  /** Set Telegram webhook URL (admin only) */
+  setTelegramWebhook: async (url: string): Promise<{ ok: boolean; description: string }> => {
+    return request('/admin/telegram/set-webhook', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    });
+  },
+
+  /** Delete Telegram webhook (admin only) */
+  deleteTelegramWebhook: async (): Promise<{ ok: boolean; description: string }> => {
+    return request('/admin/telegram/delete-webhook', {
+      method: 'POST',
+    });
+  },
+
+  // ── Friend Secrets ─────────────────────────────────────────────────────
+
+  /** List all wrapped shared secrets for the current user */
+  getFriendSecrets: async (): Promise<ListFriendSecretsResponse> => {
+    return request('/friend-secrets');
+  },
+
+  /** Upload or update a wrapped shared secret for a friend */
+  putFriendSecret: async (friendUserId: string, wrapped_secret: WrappedSecret): Promise<void> => {
+    return request('/friend-secrets', {
+      method: 'PUT',
+      body: JSON.stringify({ friend_user_id: friendUserId, wrapped_secret }),
+    });
+  },
+
+  /** Delete a wrapped shared secret (e.g. when removing a friend) */
+  deleteFriendSecret: async (friendUserId: string): Promise<void> => {
+    return request(`/friend-secrets/${friendUserId}`, {
       method: 'DELETE',
     });
   },

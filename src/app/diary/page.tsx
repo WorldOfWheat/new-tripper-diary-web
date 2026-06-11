@@ -1,14 +1,17 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Loader2 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { api, ApiEntrySummary } from "@/lib/api";
+import { formatDate } from "@/lib/formatDate";
 import { exportAllEntriesAsZip, downloadBlob } from "@/lib/exportArchive";
 import type { ExportProgress } from "@/lib/exportArchive";
+
+const PAGE_SIZE = 30;
 
 type FilterMode = "all" | "starred";
 type SortMode = "date_desc" | "date_asc";
@@ -20,6 +23,7 @@ export default function DiaryListPage() {
     const missingMasterKey = state.stage === "authenticated" && state.masterKey === null;
     const [entries, setEntries] = useState<ApiEntrySummary[]>([]);
     const [loading, setLoading] = useState(true);
+    const [loadingMore, setLoadingMore] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [filter, setFilter] = useState<FilterMode>("all");
     const [sort, setSort] = useState<SortMode>("date_desc");
@@ -29,32 +33,77 @@ export default function DiaryListPage() {
     const [exportStatus, setExportStatus] = useState<"idle" | "progress" | "success" | "error">("idle");
     const [exportError, setExportError] = useState<string | null>(null);
 
-    useEffect(() => {
-        if (state.stage === "unauthenticated") {
-            router.replace("/auth/login");
-        } else if (state.stage === "authenticated" && state.masterKey === null) {
-            router.replace("/auth/master-key");
-        }
-    }, [state.stage, state, router]);
+    // Cursor-based pagination
+    const cursorRef = useRef<string | null>(null);
+    const hasMoreRef = useRef(true);
+    const sentinelRef = useRef<HTMLDivElement | null>(null);
 
+    // Sort direction for API
+    const apiSort = sort === "date_desc" ? "occurred_on_desc" : "occurred_on_asc";
+
+    const loadEntries = useCallback(async (cursor?: string | null) => {
+        const isInitial = !cursor;
+        if (isInitial) {
+            setLoading(true);
+        } else {
+            setLoadingMore(true);
+        }
+        setError(null);
+        try {
+            const params: Parameters<typeof api.getEntries>[0] = {
+                limit: PAGE_SIZE,
+                sort: apiSort,
+                cursor: cursor ?? undefined,
+            };
+            // Pass starred filter to API so cursor pagination works correctly
+            if (filter === "starred") {
+                params.starred = true;
+            }
+            const res = await api.getEntries(params);
+            const newEntries = res.entries || [];
+            if (isInitial) {
+                setEntries(newEntries);
+            } else {
+                setEntries((prev) => [...prev, ...newEntries]);
+            }
+            cursorRef.current = res.next_cursor ?? null;
+            hasMoreRef.current = res.next_cursor != null;
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to load entries");
+        } finally {
+            setLoading(false);
+            setLoadingMore(false);
+        }
+    }, [apiSort, filter]);
+
+    // Initial load + reset when filter/sort changes
     useEffect(() => {
         if (state.stage !== "authenticated") return;
-        const load = async () => {
-            setLoading(true);
-            setError(null);
-            try {
-                const res = await api.getEntries();
-                setEntries(res.entries || []);
-            } catch (err) {
-                setError(err instanceof Error ? err.message : "Failed to load entries");
-            } finally {
-                setLoading(false);
-            }
-        };
-        load();
-    }, [state.stage]);
+        cursorRef.current = null;
+        hasMoreRef.current = true;
+        loadEntries(null);
+    }, [filter, sort, state.stage, loadEntries]);
+
+    // IntersectionObserver for infinite scroll
+    useEffect(() => {
+        if (loading || loadingMore || !hasMoreRef.current) return;
+        const sentinel = sentinelRef.current;
+        if (!sentinel) return;
+
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries[0].isIntersecting && hasMoreRef.current && !loadingMore && !loading) {
+                    loadEntries(cursorRef.current);
+                }
+            },
+            { rootMargin: "200px" }
+        );
+        observer.observe(sentinel);
+        return () => observer.disconnect();
+    }, [loading, loadingMore, loadEntries]);
 
     const filtered = useMemo(() => {
+        // Show ALL loaded entries when no search; apply filter + search client-side
         let result = [...entries];
         if (filter === "starred") {
             result = result.filter((e) => e.starred);
@@ -63,13 +112,9 @@ export default function DiaryListPage() {
             const q = search.toLowerCase();
             result = result.filter((e) => e.title.toLowerCase().includes(q));
         }
-        result.sort((a, b) => {
-            const da = new Date(a.occurred_on || a.created_at).getTime();
-            const db = new Date(b.occurred_on || b.created_at).getTime();
-            return sort === "date_desc" ? db - da : da - db;
-        });
+        // No client-side sort needed — API already returns sorted
         return result;
-    }, [entries, filter, search, sort]);
+    }, [entries, filter, search]);
 
     const handleExportAll = useCallback(async () => {
         setExporting(true);
@@ -274,7 +319,7 @@ export default function DiaryListPage() {
                             {t("error.retry")}
                         </Button>
                     </div>
-                ) : filtered.length === 0 ? (
+                ) : filtered.length === 0 && !loadingMore ? (
                     <div className="text-center py-16">
                         <BookOpen className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                         <p className="text-zinc-500 dark:text-zinc-400 text-lg mb-4">{t("diary.empty")}</p>
@@ -283,26 +328,48 @@ export default function DiaryListPage() {
                         </Button>
                     </div>
                 ) : (
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                        {filtered.map((entry) => (
-                            <button
-                                key={entry.entry_id}
-                                onClick={() => router.push(`/diary/${entry.entry_id}`)}
-                                className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border hover:scale-[1.02] transition-all duration-200 text-left w-full"
-                                aria-label={entry.title}
-                            >
-                                <div className="flex items-start justify-between mb-3">
-                                    <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">
-                                        {entry.title || "Untitled"}
-                                    </h3>
-                                    {entry.starred && <Star className="h-4 w-4 text-yellow-500 fill-current flex-shrink-0" />}
-                                </div>
-                                <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                                    {new Date(entry.occurred_on || entry.created_at).toLocaleDateString()}
-                                </p>
-                            </button>
-                        ))}
-                    </div>
+                    <>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                            {filtered.map((entry) => (
+                                <button
+                                    key={entry.entry_id}
+                                    onClick={() => router.push(`/diary/${entry.entry_id}`)}
+                                    className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all duration-200 text-left w-full"
+                                    aria-label={entry.title}
+                                >
+                                    <div className="flex items-start justify-between mb-3">
+                                        <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">
+                                            {entry.title || "Untitled"}
+                                        </h3>
+                                        {entry.starred && <Star className="h-4 w-4 text-yellow-500 fill-current flex-shrink-0" />}
+                                    </div>
+                                    <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                                        {formatDate(entry.occurred_on || entry.created_at)}
+                                    </p>
+                                    <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-1">
+                                        {entry.word_count ?? 0} words
+                                    </p>
+                                </button>
+                            ))}
+                        </div>
+
+                        {/* Sentinel for infinite scroll */}
+                        <div ref={sentinelRef} className="h-10" />
+
+                        {/* Loading more indicator */}
+                        {loadingMore && (
+                            <div className="flex justify-center py-8">
+                                <div className="h-8 w-8 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                            </div>
+                        )}
+
+                        {/* End of list */}
+                        {!hasMoreRef.current && entries.length > 0 && !loadingMore && (
+                            <p className="text-center text-sm text-zinc-400 dark:text-zinc-500 py-8">
+                                All entries loaded
+                            </p>
+                        )}
+                    </>
                 )}
             </div>
         </div>

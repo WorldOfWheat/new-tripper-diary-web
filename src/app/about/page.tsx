@@ -40,7 +40,7 @@ export default function AboutPage() {
                     {FEATURES.map((f, i) => {
                         const Icon = f.icon;
                         return (
-                            <div key={i} className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border text-center hover:scale-[1.02] transition-all">
+                            <div key={i} className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow text-center hover:scale-[1.02] transition-all">
                                 <div className="h-16 w-16 rounded-2xl psychedelic-bg flex items-center justify-center mx-auto mb-4">
                                     <Icon className="h-8 w-8 text-white" />
                                 </div>

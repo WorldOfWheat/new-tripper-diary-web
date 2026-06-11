@@ -1,10 +1,11 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, setApiToken as setApiTokenGlobal } from "@/lib/api";
+import { api } from "@/lib/api";
+import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
-import { encryptPrivateKey } from "@/lib/crypto/identity";
-import { toBase64 } from "@/lib/crypto/utils";
+import { decryptPrivateKey, encryptPrivateKey } from "@/lib/crypto/identity";
+import { fromBase64, toBase64 } from "@/lib/crypto/utils";
 import { generatePrekeys, signPrekeyPublic } from "@/lib/crypto/prekeys";
 
 /* ------------------------------------------------------------------ */
@@ -19,58 +20,52 @@ export type AuthState =
 
 export interface AuthContextValue {
     state: AuthState;
-    startOAuth: (provider: "google" | "github") => void;
-    handleOAuthCallback: (provider: string, code: string) => Promise<void>;
+    startOAuth: (provider: "google" | "github" | "keycloak") => void;
+    handleOAuthCallback: (provider: string, code: string, state?: string) => Promise<void>;
+    loginWithPasskey: () => Promise<void>;
+    registerPasskey: () => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
     verifyMasterPassword: (password: string) => Promise<void>;
+    refillPrekeys: () => Promise<void>;
     logout: () => void;
 }
 
 /* ------------------------------------------------------------------ */
-/*  Helpers                                                           */
+/*  IndexedDB keys                                                    */
 /* ------------------------------------------------------------------ */
 
-const JWT_KEY = "tripper_jwt";
-const USER_KEY = "tripper_user";
-const MASTER_KEY_STORAGE = "tripper_master_key";
+const IDB_USER = "user";
+const IDB_MASTER_KEY = "master_key";
+const IDB_MASTER_KEY_EXPIRY = "master_key_expiry";
 const MASTER_KEY_EXPIRY_MS = 30 * 60 * 1000; // 30 minutes
 
-function loadStoredSession(): { jwt: string; userId: string; displayName: string } | null {
-    if (typeof window === "undefined") return null;
-    const jwt = localStorage.getItem(JWT_KEY);
-    const user = localStorage.getItem(USER_KEY);
-    if (jwt && user) {
-        try {
-            const parsed = JSON.parse(user);
-            return { jwt, userId: parsed.userId, displayName: parsed.displayName };
-        } catch {
-            return null;
-        }
-    }
-    return null;
+/** Saves user info to IndexedDB. JWT & refresh token are in httpOnly cookies. */
+async function saveSession(_jwt: string, _refreshToken: string, userId: string, displayName: string) {
+    await secureStorage.setItem(IDB_USER, JSON.stringify({ userId, displayName }));
 }
 
-/** Stores the master key in sessionStorage as hex with a timestamp */
-function persistMasterKey(masterKey: Uint8Array) {
-    try {
-        const hex = Array.from(masterKey).map((b) => b.toString(16).padStart(2, "0")).join("");
-        sessionStorage.setItem(MASTER_KEY_STORAGE, JSON.stringify({
-            hex,
-            expiresAt: Date.now() + MASTER_KEY_EXPIRY_MS,
-        }));
-    } catch {
-        // sessionStorage may be full or unavailable
-    }
+/** Stores the master key in IndexedDB as hex with expiry timestamp */
+async function persistMasterKey(masterKey: Uint8Array) {
+    const hex = Array.from(masterKey).map((b) => b.toString(16).padStart(2, "0")).join("");
+    await Promise.all([
+        secureStorage.setItem(IDB_MASTER_KEY, hex),
+        secureStorage.setItem(IDB_MASTER_KEY_EXPIRY, String(Date.now() + MASTER_KEY_EXPIRY_MS)),
+    ]);
 }
 
-/** Loads master key from sessionStorage if not expired */
-function loadPersistedMasterKey(): Uint8Array | null {
+/** Loads master key from IndexedDB if not expired */
+async function loadPersistedMasterKey(): Promise<Uint8Array | null> {
     try {
-        const raw = sessionStorage.getItem(MASTER_KEY_STORAGE);
-        if (!raw) return null;
-        const { hex, expiresAt } = JSON.parse(raw);
-        if (Date.now() > expiresAt) {
-            sessionStorage.removeItem(MASTER_KEY_STORAGE);
+        const [hex, expiresAtStr] = await Promise.all([
+            secureStorage.getItem(IDB_MASTER_KEY),
+            secureStorage.getItem(IDB_MASTER_KEY_EXPIRY),
+        ]);
+        if (!hex || !expiresAtStr) return null;
+        if (Date.now() > Number(expiresAtStr)) {
+            await Promise.all([
+                secureStorage.removeItem(IDB_MASTER_KEY),
+                secureStorage.removeItem(IDB_MASTER_KEY_EXPIRY),
+            ]);
             return null;
         }
         const bytes = new Uint8Array(32);
@@ -83,39 +78,28 @@ function loadPersistedMasterKey(): Uint8Array | null {
     }
 }
 
-function saveSession(jwt: string, userId: string, displayName: string) {
-    localStorage.setItem(JWT_KEY, jwt);
-    localStorage.setItem(USER_KEY, JSON.stringify({ userId, displayName }));
-    setApiTokenGlobal(jwt);
-}
-
-function clearSession() {
-    localStorage.removeItem(JWT_KEY);
-    localStorage.removeItem(USER_KEY);
-    sessionStorage.removeItem(MASTER_KEY_STORAGE);
-    setApiTokenGlobal(null);
-}
-
-async function checkMasterKeySetup(jwt: string): Promise<boolean> {
+/** Loads user info from IndexedDB. JWT is read from the httpOnly cookie by the server. */
+async function loadStoredSession(): Promise<{ jwt: string; userId: string; displayName: string } | null> {
+    if (typeof window === "undefined") return null;
     try {
-        const headers: Record<string, string> = { Authorization: `Bearer ${jwt}` };
-        // E2E test auth: check localStorage for test auth email
-        if (typeof window !== "undefined") {
-            const testAuth = localStorage.getItem("tripper_test_auth");
-            if (testAuth) {
-                headers["X-Test-Auth-Email"] = testAuth;
-            }
+        const userStr = await secureStorage.getItem(IDB_USER);
+        if (userStr) {
+            const parsed = JSON.parse(userStr);
+            // JWT is in httpOnly cookie — use a dummy marker since the server reads it from the cookie
+            return { jwt: "cookie", userId: parsed.userId, displayName: parsed.displayName };
         }
-        const res = await fetch(
-            `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
-            { headers }
-        );
-        // 404 = no verifier found (needs setup)
-        // 401 = token invalid (likely token_version mismatch from admin action - also needs setup)
-        return res.status === 404 || res.status === 401;
     } catch {
-        return false;
+        // corrupted data
     }
+    return null;
+}
+
+async function clearSession() {
+    await Promise.all([
+        secureStorage.removeItem(IDB_USER),
+        secureStorage.removeItem(IDB_MASTER_KEY),
+        secureStorage.removeItem(IDB_MASTER_KEY_EXPIRY),
+    ]);
 }
 
 /* ------------------------------------------------------------------ */
@@ -139,44 +123,93 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const stateRef = useRef<AuthState>(state);
     stateRef.current = state;
 
+    /** Calls /me to check if the current session (via httpOnly cookie) is valid, returns user info */
+    async function fetchMeWithCookie(): Promise<{ jwt: string; userId: string; displayName: string } | null> {
+        try {
+            const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me`, {
+                credentials: 'include',
+            });
+            if (res.ok) {
+                const data = await res.json();
+                return { jwt: "cookie", userId: data.user_id, displayName: data.display_name };
+            }
+        } catch {
+            // offline
+        }
+        return null;
+    }
+
+    /** Checks if master key is setup by hitting the challenge endpoint with the cookie */
+    async function checkMasterKeySetupFromCookie(): Promise<"setup_needed" | "setup_not_needed" | "auth_error"> {
+        try {
+            const res = await fetch(
+                `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
+                { credentials: 'include' }
+            );
+            if (res.status === 200) return "setup_not_needed";
+            if (res.status === 404) return "setup_needed";
+            // 401 = session expired
+            return "auth_error";
+        } catch {
+            return "auth_error";
+        }
+    }
+
     /* ---------- restore persisted session on mount ---------- */
     useEffect(() => {
-        const stored = loadStoredSession();
-        if (stored) {
-            setApiTokenGlobal(stored.jwt);
-            setState({
-                stage: "oauth_done",
-                jwt: stored.jwt,
-                needsMasterKeySetup: false,
-                userId: stored.userId,
-                displayName: stored.displayName,
-            });
-            checkMasterKeySetup(stored.jwt).then((needsSetup) => {
-                const { jwt, userId, displayName } = stored;
-                if (needsSetup) {
-                    // No master key verifier on server or token expired (admin reset)
-                    // → user must log in again which will trigger re-setup
-                    clearSession();
-                    setState({ stage: "unauthenticated" });
-                } else {
-                    // Try to restore master key from sessionStorage (30 min expiry)
-                    const persistedKey = loadPersistedMasterKey();
-                    if (persistedKey) {
-                        setState({ stage: "authenticated", jwt, masterKey: persistedKey, userId, displayName });
+        let cancelled = false;
+        const restore = async () => {
+            // Try to restore from IndexedDB user info first
+            const stored = await loadStoredSession();
+            if (cancelled) return;
+
+            // If we have stored user info, try to validate the httpOnly cookie session
+            if (stored) {
+                const me = await fetchMeWithCookie();
+                if (cancelled) return;
+                if (me) {
+                    setState({
+                        stage: "oauth_done",
+                        jwt: "cookie",
+                        needsMasterKeySetup: false,
+                        userId: me.userId,
+                        displayName: me.displayName,
+                    });
+                    const setupStatus = await checkMasterKeySetupFromCookie();
+                    if (cancelled) return;
+                    if (setupStatus === "setup_needed") {
+                        // User is authenticated but has no master key verifier → show setup UI
+                        setState({
+                            stage: "oauth_done",
+                            jwt: "cookie",
+                            needsMasterKeySetup: true,
+                            userId: me.userId,
+                            displayName: me.displayName,
+                        });
+                    } else if (setupStatus === "auth_error") {
+                        await clearSession();
+                        setState({ stage: "unauthenticated" });
                     } else {
-                        // No persisted key → go to authenticated with null master key
-                        // Pages will redirect to /auth/master-key to verify the password
-                        setState({ stage: "authenticated", jwt, masterKey: null, userId, displayName });
+                        const persistedKey = await loadPersistedMasterKey();
+                        if (persistedKey) {
+                            setState({ stage: "authenticated", jwt: "cookie", masterKey: persistedKey, userId: me.userId, displayName: me.displayName });
+                        } else {
+                            setState({ stage: "authenticated", jwt: "cookie", masterKey: null, userId: me.userId, displayName: me.displayName });
+                        }
                     }
+                    return;
                 }
-            });
-        } else {
+            }
+
+            // No stored session or cookie invalid
             setState({ stage: "unauthenticated" });
-        }
+        };
+        restore();
+        return () => { cancelled = true; };
     }, []);
 
     /* ---------- OAuth ---------- */
-    const startOAuth = useCallback(async (provider: "google" | "github") => {
+    const startOAuth = useCallback(async (provider: "google" | "github" | "keycloak") => {
         try {
             const providersRes = await api.getOAuthProviders();
             const target = providersRes.providers.find((p) => p.provider === provider);
@@ -190,23 +223,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
-    const handleOAuthCallback = useCallback(async (provider: string, code: string) => {
+    const handleOAuthCallback = useCallback(async (provider: string, code: string, state?: string) => {
         setState({ stage: "loading" });
         try {
             const data = await api.oauthCallback({
-                provider: provider as "google" | "github",
+                provider: provider as "google" | "github" | "keycloak",
                 code,
                 redirect_uri: window.location.origin + "/auth/login",
+                state: state || "",
             });
 
             const jwt = data.access_token;
+            const refreshToken = data.refresh_token;
             const userId = data.user?.user_id || "me";
             const displayName = data.user?.display_name || "User";
 
-            saveSession(jwt, userId, displayName);
-            setApiTokenGlobal(jwt);
+            await saveSession(jwt, refreshToken, userId, displayName);
 
-            const needsSetup = data.onboarding_required ?? (await checkMasterKeySetup(jwt));
+            const needsSetup = data.onboarding_required;
             setState({
                 stage: "oauth_done",
                 jwt,
@@ -217,6 +251,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch (err: unknown) {
             console.error("OAuth callback error:", err);
             setState({ stage: "unauthenticated" });
+            throw err;
         }
     }, []);
 
@@ -248,7 +283,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await sodium.ready;
 
             // Derive identity keys deterministically from master key (Ed25519 seed)
-            // This MUST match the derivation in handleAddFriend (friends/page.tsx)
             const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(mk);
             const signingPrivateKey = identitySigningKeyPair.privateKey;
             const signingPublicKey = identitySigningKeyPair.publicKey;
@@ -286,7 +320,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 prekeys: signedPrekeys,
             });
 
-            persistMasterKey(mk);
+            await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
         } catch (err) {
             console.error("Master key setup error:", err);
@@ -296,7 +330,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
     const verifyMasterPassword = useCallback(async (password: string) => {
         const current = stateRef.current;
-        // Allow verify from both oauth_done (fresh login) and authenticated+null (page redirect)
         const isValidStage =
             current.stage === "oauth_done" ||
             (current.stage === "authenticated" && current.masterKey === null);
@@ -308,8 +341,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
             const challenge = await api.getChallenge();
 
-            // Use the salt from the server (stored when master key was first set)
-            // so we derive the SAME master key, not a random new one
             const kdfParams: { salt_b64?: string } = {};
             if (challenge.salt_b64) {
                 kdfParams.salt_b64 = challenge.salt_b64;
@@ -323,11 +354,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 throw new Error("Invalid master password");
             }
 
-            persistMasterKey(mk);
+            await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
-        } catch (err) {
+        } catch (err: any) {
             console.error("Master key verify error:", err);
-            // Restore previous stage so the master-key page stays visible and shows the error
+            // If the server says master key hasn't been set up, transition to setup mode
+            if (err?.errorCode === "master_key_not_setup") {
+                setState({ stage: "oauth_done", jwt, needsMasterKeySetup: true, userId, displayName });
+                return;
+            }
             if (current.stage === "oauth_done") {
                 setState({ stage: "oauth_done", jwt, needsMasterKeySetup, userId, displayName });
             } else {
@@ -337,14 +372,214 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
-    const logout = useCallback(() => {
-        clearSession();
+    /** Refill prekeys if the pool is running low (auto-triggered on mount) */
+    const refillPrekeys = useCallback(async () => {
+        const current = stateRef.current;
+        if (current.stage !== "authenticated" || !current.masterKey) return;
+
+        try {
+            // Check remaining prekeys
+            const status = await api.getPrekeyStatus();
+            if (status.remaining_one_time_prekeys >= 10) return; // Still enough
+
+            // Need identity signing private key to sign new prekeys
+            const identity = await api.getCryptoIdentity();
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+
+            const signingPrivateKey = await decryptPrivateKey(current.masterKey, identity.private_keys_wrapped_by_master);
+
+            const prekeys = await generatePrekeys(status.remaining_one_time_prekeys + 1, 50);
+            const signedPrekeys = [];
+            for (const pk of prekeys) {
+                const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
+                signedPrekeys.push({
+                    prekey_id: pk.id,
+                    public_key_b64: toBase64(pk.publicKey),
+                    signature_b64: signature,
+                });
+            }
+
+            await api.uploadPrekeys({
+                identity_version: identity.identity_version,
+                prekeys: signedPrekeys,
+            });
+
+            console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys`);
+        } catch (err) {
+            console.warn("Auto-refill prekeys failed:", err);
+        }
+    }, []);
+
+    /* ---------- Auto prekey refill on mount ---------- */
+    useEffect(() => {
+        const current = stateRef.current;
+        if (current.stage === "authenticated" && current.masterKey) {
+            refillPrekeys();
+        }
+    }, [state.stage, refillPrekeys]);
+
+    const logout = useCallback(async () => {
+        // Clear session on client side; server will clear the httpOnly cookies via /auth/logout
+        try {
+            await api.logout();
+        } catch {
+            // ignore
+        }
+        await clearSession();
         setState({ stage: "unauthenticated" });
     }, []);
 
+    /* ---------- Passkey ---------- */
+    const loginWithPasskey = useCallback(async () => {
+        setState({ stage: "loading" });
+        try {
+            // 1. Begin passkey login — get challenge from server
+            const { request_options } = await api.passkeyLoginBegin();
+
+            // 2. Ask browser for passkey assertion
+            const credential = await navigator.credentials.get({
+                publicKey: {
+                    challenge: Uint8Array.from(atob(request_options.challenge), (c) => c.charCodeAt(0)),
+                    rpId: request_options.rpId,
+                    userVerification: request_options.userVerification,
+                    timeout: request_options.timeout,
+                },
+            });
+
+            if (!credential) {
+                throw new Error("Passkey assertion failed");
+            }
+
+            // 3. Convert credential to JSON for the API
+            const pkCred = credential as PublicKeyCredential;
+            const assertion = pkCred.response as AuthenticatorAssertionResponse;
+
+            const credentialJson = {
+                id: pkCred.id,
+                rawId: btoa(String.fromCharCode(...new Uint8Array(pkCred.rawId))),
+                type: pkCred.type,
+                response: {
+                    clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(assertion.clientDataJSON))),
+                    authenticatorData: btoa(String.fromCharCode(...new Uint8Array(assertion.authenticatorData))),
+                    signature: btoa(String.fromCharCode(...new Uint8Array(assertion.signature))),
+                },
+                clientExtensionResults: pkCred.getClientExtensionResults(),
+            };
+
+            // 4. Complete passkey login
+            const data = await api.passkeyLoginComplete(credentialJson);
+
+            const jwt = data.access_token;
+            const refreshToken = data.refresh_token;
+            const userId = data.user?.user_id || "me";
+            const displayName = data.user?.display_name || "User";
+
+            await saveSession(jwt, refreshToken, userId, displayName);
+
+            const needsSetup = data.onboarding_required;
+            setState({
+                stage: "oauth_done",
+                jwt,
+                needsMasterKeySetup: needsSetup,
+                userId,
+                displayName,
+            });
+        } catch (err: unknown) {
+            console.error("Passkey login error:", err);
+            setState({ stage: "unauthenticated" });
+            throw err;
+        }
+    }, []);
+
+    const registerPasskey = useCallback(async () => {
+        const current = stateRef.current;
+        if (current.stage !== "oauth_done" && current.stage !== "authenticated") {
+            console.error("Cannot register passkey: not authenticated");
+            return;
+        }
+
+        try {
+            // 1. Begin passkey registration
+            const { creation_options } = await api.passkeyRegisterBegin();
+
+            // 2. Helper: convert base64 string to ArrayBuffer
+            const b64ToArrayBuffer = (b64: string): ArrayBuffer => {
+                const binary = atob(b64);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+                return bytes.buffer as ArrayBuffer;
+            };
+
+            // 3. Build WebAuthn creation options
+            const publicKey: PublicKeyCredentialCreationOptions = {
+                rp: creation_options.rp,
+                user: {
+                    id: b64ToArrayBuffer(creation_options.user.id),
+                    name: creation_options.user.name,
+                    displayName: creation_options.user.displayName,
+                },
+                challenge: b64ToArrayBuffer(creation_options.challenge),
+                pubKeyCredParams: creation_options.pubKeyCredParams.map((p: any) => ({
+                    alg: p.alg as number,
+                    type: p.type as string,
+                })),
+                timeout: creation_options.timeout,
+                attestation: creation_options.attestation,
+                authenticatorSelection: {
+                    userVerification: "preferred",
+                    residentKey: "preferred",
+                },
+            };
+
+            // 4. Ask browser to create a passkey
+            const credential = await navigator.credentials.create({
+                publicKey,
+            });
+
+            if (!credential) {
+                throw new Error("Passkey creation failed: browser returned null. Ensure your device supports WebAuthn and this site uses HTTPS (localhost is also OK).");
+            }
+
+            // 5. Convert credential to JSON for the API
+            const pkCred = credential as PublicKeyCredential;
+            const attestation = pkCred.response as AuthenticatorAttestationResponse;
+
+            const abToB64 = (ab: ArrayBuffer): string => {
+                const bytes = new Uint8Array(ab);
+                let binary = "";
+                for (let i = 0; i < bytes.byteLength; i++) {
+                    binary += String.fromCharCode(bytes[i]);
+                }
+                return btoa(binary);
+            };
+
+            const credentialJson = {
+                id: pkCred.id,
+                rawId: abToB64(pkCred.rawId),
+                type: pkCred.type,
+                response: {
+                    clientDataJSON: abToB64(attestation.clientDataJSON),
+                    attestationObject: abToB64(attestation.attestationObject),
+                },
+                clientExtensionResults: pkCred.getClientExtensionResults(),
+                transports: (attestation as any).getTransports?.() || [],
+                displayName: creation_options.user.displayName || "Passkey",
+            };
+
+            // 6. Complete passkey registration
+            await api.passkeyRegisterComplete(credentialJson);
+        } catch (err: unknown) {
+            console.error("Passkey registration error:", err);
+            throw err;
+        }
+    }, []);
+
     const value = useMemo<AuthContextValue>(
-        () => ({ state, startOAuth, handleOAuthCallback, setupMasterPassword, verifyMasterPassword, logout }),
-        [state, startOAuth, handleOAuthCallback, setupMasterPassword, verifyMasterPassword, logout]
+        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, refillPrekeys, logout }),
+        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, refillPrekeys, logout]
     );
 
     return <AuthContext value={value}>{children}</AuthContext>;

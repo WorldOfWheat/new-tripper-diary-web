@@ -7,6 +7,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { api, ApiEntrySummary } from "@/lib/api";
+import { formatDate } from "@/lib/formatDate";
 
 export default function PublicWallPage() {
     const { t } = useTranslation();
@@ -69,13 +70,16 @@ export default function PublicWallPage() {
                             <button
                                 key={entry.entry_id}
                                 onClick={() => router.push(`/diary/${entry.entry_id}`)}
-                                className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border hover:scale-[1.02] transition-all duration-200 text-left w-full"
+                                className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all duration-200 text-left w-full"
                             >
                                 <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 mb-2">
                                     {entry.title || "Untitled"}
                                 </h3>
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                                    {new Date(entry.occurred_on || entry.created_at).toLocaleDateString()}
+                                    {formatDate(entry.occurred_on || entry.created_at)}
+                                </p>
+                                <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-1">
+                                    {entry.word_count ?? 0} words
                                 </p>
                             </button>
                         ))}

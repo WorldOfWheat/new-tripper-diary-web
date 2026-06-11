@@ -173,7 +173,7 @@ export default function HomePage() {
 
         {/* Security note */}
         {(!(state.stage === "authenticated") || state.masterKey !== null) && (
-          <div className="bg-purple-50 dark:bg-purple-900/20 rounded-2xl p-6 flex items-start gap-4">
+          <div className="bg-purple-50 dark:bg-purple-900/20 rounded-2xl p-6 psychedelic-border flex items-start gap-4">
             <Shield className="h-6 w-6 text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" />
             <div>
               <h3 className="font-semibold text-purple-800 dark:text-purple-300 mb-1">{t("about.feature.e2ee")}</h3>

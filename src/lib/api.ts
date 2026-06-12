@@ -11,12 +11,18 @@ import { secureStorage } from '@/lib/storage';
  * 3. Fallback to localhost.
  */
 export function getApiUrl(): string {
+  // Priority:
+  // 1. window.__RUNTIME_CONFIG__ — injected by RuntimeConfig server component at request time
+  // 2. process.env.NEXT_PUBLIC_API_URL — build-time env var
+  // 3. Fallback
   if (typeof window !== 'undefined' && (window as any).__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
     return (window as any).__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
   }
   return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 }
 
+// Export for external consumers. Note: this is evaluated at module load time,
+// so for runtime overrides (window.__RUNTIME_CONFIG__), use getApiUrl() instead.
 export const API_URL = getApiUrl();
 
 // Custom error to differentiate offline server from other errors
@@ -46,7 +52,7 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
   }
 
   try {
-    const response = await fetch(`${API_URL}/api/v1${path}`, {
+    const response = await fetch(`${getApiUrl()}/api/v1${path}`, {
       ...options,
       headers,
       credentials: 'include',
@@ -949,7 +955,7 @@ export const api = {
 
   /** Health check */
   healthCheck: async (): Promise<Record<string, never>> => {
-    const url = `${API_URL}/health`;
+    const url = `${getApiUrl()}/health`;
     try {
       const response = await fetch(url);
       if (!response.ok) {

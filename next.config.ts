@@ -1,11 +1,30 @@
 import type { NextConfig } from "next";
 import { execSync } from "child_process";
+import fs from "fs";
+import path from "path";
 
 // Print backend endpoint on startup
 const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
-// Capture git commit hash at build time so it can be displayed in the UI
-const GIT_HASH = execSync("git rev-parse --short HEAD").toString().trim();
 console.log(`[Tripper Diary] Backend API endpoint: ${apiUrl}`);
+
+// Capture git commit hash at build time so it can be displayed in the UI.
+// Gracefully falls back if git is not available (e.g. during Docker build without git).
+let GIT_HASH = "";
+try {
+  GIT_HASH = execSync("git rev-parse --short HEAD").toString().trim();
+} catch {
+  // Fallback: try to read from .git/HEAD or .git/refs
+  try {
+    const gitDir = path.join(process.cwd(), ".git");
+    const head = fs.readFileSync(path.join(gitDir, "HEAD"), "utf-8").trim();
+    if (head.startsWith("ref: ")) {
+      const ref = head.slice(5);
+      GIT_HASH = fs.readFileSync(path.join(gitDir, ref), "utf-8").trim().slice(0, 7);
+    }
+  } catch {
+    GIT_HASH = "unknown";
+  }
+}
 console.log(`[Tripper Diary] Build commit: ${GIT_HASH}`);
 
 const nextConfig: NextConfig = {

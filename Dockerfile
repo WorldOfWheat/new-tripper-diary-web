@@ -16,11 +16,14 @@ FROM node:22-alpine AS builder
 
 RUN corepack enable && corepack prepare pnpm@10 --activate
 
+# Install git so the build can capture the commit hash
+RUN apk add --no-cache git
+
 WORKDIR /app
 
 # Copy node_modules from deps stage
 COPY --from=deps /app/node_modules /app/node_modules
-# Copy source code
+# Copy source code (including .git for commit hash)
 COPY . .
 
 # Build the Next.js application

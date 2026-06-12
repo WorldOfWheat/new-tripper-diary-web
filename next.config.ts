@@ -1,5 +1,9 @@
 import type { NextConfig } from "next";
 
+// Print backend endpoint on startup
+const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+console.log(`[Tripper Diary] Backend API endpoint: ${apiUrl}`);
+
 const nextConfig: NextConfig = {
   // Production static asset caching: _next/static assets get Cache-Control: immutable
   // This is the default for next start but we explicitly configure it

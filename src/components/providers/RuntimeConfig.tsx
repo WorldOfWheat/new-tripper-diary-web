@@ -9,13 +9,20 @@
  * Usage in root layout:
  *   <RuntimeConfig />
  */
+
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { version: pkgVersion } = require('../../package.json');
+
 export function RuntimeConfig() {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
     return (
         <script
             dangerouslySetInnerHTML={{
-                __html: `window.__RUNTIME_CONFIG__ = ${JSON.stringify({ NEXT_PUBLIC_API_URL: apiUrl })};`,
+                __html: `window.__RUNTIME_CONFIG__ = ${JSON.stringify({
+                    NEXT_PUBLIC_API_URL: apiUrl,
+                    APP_VERSION: pkgVersion,
+                })};`,
             }}
         />
     );

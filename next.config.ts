@@ -4,10 +4,10 @@ import fs from "fs";
 import path from "path";
 
 // Print backend endpoint on startup.
-// Prefer API_URL (non-NEXT_PUBLIC_, not inlined at build time) over
-// NEXT_PUBLIC_API_URL.  The RuntimeConfig server component reads API_URL
-// at request time for genuine runtime overrides via Docker -e.
-const apiUrl = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// NOTE: use API_URL (not NEXT_PUBLIC_API_URL) here because NEXT_PUBLIC_*
+// vars are inlined by the compiler at build time, making runtime overrides
+// (Docker -e, k8s env) ineffective.
+const apiUrl = process.env.API_URL || "http://localhost:8000";
 console.log(`[Tripper Diary] Backend API endpoint: ${apiUrl}`);
 
 // Capture git commit hash at build time so it can be displayed in the UI.
@@ -47,7 +47,7 @@ const nextConfig: NextConfig = {
 
   // Security HTTP headers
   async headers() {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    const apiUrl = process.env.API_URL || "http://localhost:8000";
     const apiOrigin = new URL(apiUrl).origin;
 
     return [

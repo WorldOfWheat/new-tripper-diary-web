@@ -14,12 +14,14 @@
 const { version: pkgVersion } = require('../../../package.json');
 
 export function RuntimeConfig() {
-    // Use a non-NEXT_PUBLIC_ env var name here so Next.js does NOT inline
-    // the value at build time.  NEXT_PUBLIC_* variables get replaced by the
-    // compiler, making them useless for runtime overrides (e.g. Docker -e).
-    // The actual env var (without NEXT_PUBLIC_ prefix) is read from
-    // process.env at request time.
-    const apiUrl = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+    // NOTE: NEXT_PUBLIC_* env vars are inlined by the Next.js compiler at
+    // build time, even in server components.  This means the env var value
+    // at "docker build" time is baked into the output and runtime overrides
+    // via "docker run -e NEXT_PUBLIC_API_URL=..." have NO effect.
+    //
+    // For true runtime overrides (Docker / k8s), we use process.env.API_URL
+    // which is NOT prefixed with NEXT_PUBLIC_ and therefore NOT inlined.
+    const apiUrl = process.env.API_URL || 'http://localhost:8000';
     const gitHash = process.env.NEXT_PUBLIC_GIT_HASH || '';
 
     return (

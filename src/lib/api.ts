@@ -13,12 +13,14 @@ import { secureStorage } from '@/lib/storage';
 export function getApiUrl(): string {
   // Priority:
   // 1. window.__RUNTIME_CONFIG__ — injected by RuntimeConfig server component at request time
-  // 2. process.env.NEXT_PUBLIC_API_URL — build-time env var
+  //    (RuntimeConfig reads process.env.API_URL — NOT NEXT_PUBLIC_ — at runtime,
+  //     so this works with Docker/k8s runtime env overrides)
+  // 2. process.env.API_URL — runtime env (NOT NEXT_PUBLIC_, so NOT inlined at build time)
   // 3. Fallback
   if (typeof window !== 'undefined' && (window as any).__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
     return (window as any).__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
   }
-  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+  return process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 }
 
 // Export for external consumers. Note: this is evaluated at module load time,

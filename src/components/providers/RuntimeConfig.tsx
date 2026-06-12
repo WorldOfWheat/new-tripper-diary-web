@@ -11,7 +11,7 @@
  */
 
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-const { version: pkgVersion } = require('../../package.json');
+const { version: pkgVersion } = require('../../../package.json');
 
 export function RuntimeConfig() {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';

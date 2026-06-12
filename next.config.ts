@@ -3,13 +3,16 @@ import { execSync } from "child_process";
 import fs from "fs";
 import path from "path";
 
-// Print backend endpoint on startup
-const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Print backend endpoint on startup.
+// Prefer API_URL (non-NEXT_PUBLIC_, not inlined at build time) over
+// NEXT_PUBLIC_API_URL.  The RuntimeConfig server component reads API_URL
+// at request time for genuine runtime overrides via Docker -e.
+const apiUrl = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 console.log(`[Tripper Diary] Backend API endpoint: ${apiUrl}`);
 
 // Capture git commit hash at build time so it can be displayed in the UI.
 // Gracefully falls back if git is not available (e.g. during Docker build without git).
-let GIT_HASH = process.env.NEXT_PUBLIC_GIT_HASH || "";
+let GIT_HASH = (process.env.NEXT_PUBLIC_GIT_HASH || "").trim();
 if (!GIT_HASH) {
   try {
     GIT_HASH = execSync("git rev-parse --short HEAD").toString().trim();

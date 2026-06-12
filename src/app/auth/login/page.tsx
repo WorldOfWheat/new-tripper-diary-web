@@ -6,7 +6,7 @@ import { LogIn, Shield, Fingerprint, KeyRound } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { api, OAuthProvider } from "@/lib/api";
+import { api, getApiUrl, OAuthProvider } from "@/lib/api";
 
 function LoginContent() {
     const { t } = useTranslation();
@@ -74,8 +74,15 @@ function LoginContent() {
             .finally(() => setLoadingProviders(false));
     }, []);
 
-    // Check if API URL is set
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL;
+    // Check if API URL is set.
+    // Use getApiUrl() which reads from window.__RUNTIME_CONFIG__ (injected at
+    // request time by the server component), rather than process.env which is
+    // baked into the client bundle at build time.
+    const [apiUrl, setApiUrl] = useState("");
+
+    useEffect(() => {
+        setApiUrl(getApiUrl());
+    }, []);
 
     if (!apiUrl) {
         return (

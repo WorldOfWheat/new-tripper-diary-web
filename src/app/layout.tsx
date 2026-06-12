@@ -4,6 +4,11 @@ import "./globals.css";
 import { Providers } from "@/components/providers/Providers";
 import { RuntimeConfig } from "@/components/providers/RuntimeConfig";
 
+// Force dynamic rendering so RuntimeConfig reads process.env at request time.
+// Without this, the layout is statically prerendered at build time and the
+// server component's output (including window.__RUNTIME_CONFIG__) is baked in.
+export const dynamic = 'force-dynamic';
+
 const geistSans = Geist({
   variable: "--font-geist-sans",
   subsets: ["latin"],

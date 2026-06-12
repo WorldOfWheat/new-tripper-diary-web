@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api } from "@/lib/api";
+import { api, getApiUrl } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import { decryptPrivateKey, encryptPrivateKey } from "@/lib/crypto/identity";
@@ -126,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     /** Calls /me to check if the current session (via httpOnly cookie) is valid, returns user info */
     async function fetchMeWithCookie(): Promise<{ jwt: string; userId: string; displayName: string } | null> {
         try {
-            const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me`, {
+            const res = await fetch(`${getApiUrl()}/api/v1/me`, {
                 credentials: 'include',
             });
             if (res.ok) {
@@ -143,7 +143,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     async function checkMasterKeySetupFromCookie(): Promise<"setup_needed" | "setup_not_needed" | "auth_error"> {
         try {
             const res = await fetch(
-                `${process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000"}/api/v1/me/master-key/challenge`,
+                `${getApiUrl()}/api/v1/me/master-key/challenge`,
                 { credentials: 'include' }
             );
             if (res.status === 200) return "setup_not_needed";

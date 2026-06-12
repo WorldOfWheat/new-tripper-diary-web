@@ -1,10 +1,17 @@
 import type { NextConfig } from "next";
+import { execSync } from "child_process";
 
 // Print backend endpoint on startup
 const apiUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+// Capture git commit hash at build time so it can be displayed in the UI
+const GIT_HASH = execSync("git rev-parse --short HEAD").toString().trim();
 console.log(`[Tripper Diary] Backend API endpoint: ${apiUrl}`);
+console.log(`[Tripper Diary] Build commit: ${GIT_HASH}`);
 
 const nextConfig: NextConfig = {
+  env: {
+    NEXT_PUBLIC_GIT_HASH: GIT_HASH,
+  },
   // Production static asset caching: _next/static assets get Cache-Control: immutable
   // This is the default for next start but we explicitly configure it
   assetPrefix: undefined,

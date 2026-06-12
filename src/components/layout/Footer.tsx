@@ -1,12 +1,22 @@
 "use client";
 
 import Link from "next/link";
-import { Globe, Mail } from "lucide-react";
+import { Globe, Mail, Code2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
+import { useEffect, useState } from "react";
 
 export function Footer() {
     const { t } = useTranslation();
     const year = new Date().getFullYear();
+    const [appVersion, setAppVersion] = useState("");
+
+    useEffect(() => {
+        // Read version from runtime config injected by server component
+        const cfg = (window as any).__RUNTIME_CONFIG__;
+        if (cfg?.APP_VERSION) {
+            setAppVersion(cfg.APP_VERSION);
+        }
+    }, []);
 
     return (
         <footer
@@ -15,8 +25,14 @@ export function Footer() {
         >
             <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
                 <div className="flex flex-col items-center gap-4 sm:flex-row sm:justify-between">
-                    <div className="flex items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400">
+                    <div className="flex items-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
                         <span>{t("footer.copyright", { year })}</span>
+                        {appVersion && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-purple-200/50 dark:border-purple-800/30 bg-purple-50 dark:bg-purple-900/20 px-2 py-0.5 text-xs font-medium text-purple-600 dark:text-purple-400">
+                                <Code2 className="h-3 w-3" />
+                                v{appVersion}
+                            </span>
+                        )}
                     </div>
                     <nav className="flex items-center gap-6" aria-label="Footer navigation">
                         <Link

@@ -6,7 +6,7 @@ import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText,
 import { useAuth } from "@/components/providers/AuthProvider";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
-import { api } from "@/lib/api";
+import { api, getApiUrl } from "@/lib/api";
 import { formatDate } from "@/lib/formatDate";
 
 interface AdminUser {
@@ -50,8 +50,7 @@ export default function AdminPage() {
     const [webhookSetting, setWebhookSetting] = useState(false);
     const [webhookUrl, setWebhookUrl] = useState("");
 
-    const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
-    const defaultWebhookUrl = `${API_URL}/api/v1/telegram/webhook`;
+    const defaultWebhookUrl = `${getApiUrl()}/api/v1/telegram/webhook`;
 
     const loadWebhookStatus = useCallback(async () => {
         setWebhookLoading(true);

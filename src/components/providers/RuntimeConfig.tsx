@@ -15,6 +15,7 @@ const { version: pkgVersion } = require('../../../package.json');
 
 export function RuntimeConfig() {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+    const gitHash = process.env.NEXT_PUBLIC_GIT_HASH || '';
 
     return (
         <script
@@ -22,6 +23,7 @@ export function RuntimeConfig() {
                 __html: `window.__RUNTIME_CONFIG__ = ${JSON.stringify({
                     NEXT_PUBLIC_API_URL: apiUrl,
                     APP_VERSION: pkgVersion,
+                    GIT_HASH: gitHash,
                 })};`,
             }}
         />

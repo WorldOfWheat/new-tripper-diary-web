@@ -1,0 +1,22 @@
+/**
+ * Server component that injects runtime environment variables into the browser.
+ *
+ * Unlike `NEXT_PUBLIC_*` variables which are baked into the JS bundle at build
+ * time, this component reads the actual `process.env` at request time and
+ * injects the values via a `<script>` tag.  Client code can then read from
+ * `window.__RUNTIME_CONFIG__` to get the "live" values.
+ *
+ * Usage in root layout:
+ *   <RuntimeConfig />
+ */
+export function RuntimeConfig() {
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+
+    return (
+        <script
+            dangerouslySetInnerHTML={{
+                __html: `window.__RUNTIME_CONFIG__ = ${JSON.stringify({ NEXT_PUBLIC_API_URL: apiUrl })};`,
+            }}
+        />
+    );
+}

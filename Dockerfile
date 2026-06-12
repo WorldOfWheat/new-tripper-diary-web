@@ -44,8 +44,12 @@ COPY --from=builder /app/next.config.ts /app/next.config.ts
 # Next.js standalone output mode not configured, so we copy all needed files
 # The node_modules contain everything required to run `next start`
 
+COPY docker-entrypoint.sh /usr/local/bin/docker-entrypoint.sh
+RUN chmod +x /usr/local/bin/docker-entrypoint.sh
+
 EXPOSE 3000
 
 ENV NODE_ENV=production
 
+ENTRYPOINT ["docker-entrypoint.sh"]
 CMD ["pnpm", "run", "start"]

@@ -1,7 +1,23 @@
 import { CipherEnvelope } from './crypto/types';
 import { secureStorage } from '@/lib/storage';
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+/**
+ * Returns the backend API URL with runtime override support.
+ *
+ * Priority order:
+ * 1. `window.__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL` — injected by RuntimeConfig
+ *    server component at request time (works with Docker env vars).
+ * 2. `process.env.NEXT_PUBLIC_API_URL` — baked in at build time (classic Next.js).
+ * 3. Fallback to localhost.
+ */
+export function getApiUrl(): string {
+  if (typeof window !== 'undefined' && (window as any).__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
+    return (window as any).__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
+  }
+  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+}
+
+export const API_URL = getApiUrl();
 
 // Custom error to differentiate offline server from other errors
 export class ApiOfflineError extends Error {

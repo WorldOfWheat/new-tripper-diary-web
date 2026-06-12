@@ -14,16 +14,22 @@ RUN pnpm install --no-frozen-lockfile
 # ===== Stage 2: Build =====
 FROM node:22-alpine AS builder
 
+# Accept optional commit hash from GitHub Actions build-arg.
+# When provided, this is set as NEXT_PUBLIC_GIT_HASH so the build uses it
+# without needing the git CLI or .git directory.
+ARG GIT_HASH
+ENV NEXT_PUBLIC_GIT_HASH=${GIT_HASH}
+
 RUN corepack enable && corepack prepare pnpm@10 --activate
 
-# Install git so the build can capture the commit hash
+# Install git as fallback for capturing commit hash (used when build-arg is empty)
 RUN apk add --no-cache git
 
 WORKDIR /app
 
 # Copy node_modules from deps stage
 COPY --from=deps /app/node_modules /app/node_modules
-# Copy source code (including .git for commit hash)
+# Copy source code
 COPY . .
 
 # Build the Next.js application

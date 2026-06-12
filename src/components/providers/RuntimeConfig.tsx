@@ -14,7 +14,12 @@
 const { version: pkgVersion } = require('../../../package.json');
 
 export function RuntimeConfig() {
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+    // Use a non-NEXT_PUBLIC_ env var name here so Next.js does NOT inline
+    // the value at build time.  NEXT_PUBLIC_* variables get replaced by the
+    // compiler, making them useless for runtime overrides (e.g. Docker -e).
+    // The actual env var (without NEXT_PUBLIC_ prefix) is read from
+    // process.env at request time.
+    const apiUrl = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
     const gitHash = process.env.NEXT_PUBLIC_GIT_HASH || '';
 
     return (

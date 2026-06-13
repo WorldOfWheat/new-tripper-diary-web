@@ -21,7 +21,9 @@ export function RuntimeConfig() {
     //
     // For true runtime overrides (Docker / k8s), we use process.env.API_URL
     // which is NOT prefixed with NEXT_PUBLIC_ and therefore NOT inlined.
-    const apiUrl = process.env.API_URL || '';
+    // Fall back to NEXT_PUBLIC_API_URL in case the user prefers that naming
+    // in their runtime environment (k8s, docker-compose, etc.).
+    const apiUrl = process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || '';
     const gitHash = process.env.NEXT_PUBLIC_GIT_HASH || '';
 
     return (

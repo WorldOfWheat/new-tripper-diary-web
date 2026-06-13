@@ -20,7 +20,7 @@ export function getApiUrl(): string {
   if (typeof window !== 'undefined' && (window as any).__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
     return (window as any).__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
   }
-  return process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+  return process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || '';
 }
 
 // Export for external consumers. Note: this is evaluated at module load time,

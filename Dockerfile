@@ -38,6 +38,11 @@ RUN pnpm run build
 # ===== Stage 3: Production =====
 FROM node:22-alpine AS production
 
+# Persist the commit hash env var from the build arg so it's available
+# at runtime when next.config.ts re-evaluates on next start.
+ARG GIT_HASH
+ENV NEXT_PUBLIC_GIT_HASH=${GIT_HASH}
+
 RUN corepack enable && corepack prepare pnpm@10 --activate
 
 WORKDIR /app

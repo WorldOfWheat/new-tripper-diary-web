@@ -7,7 +7,7 @@ import path from "path";
 // NOTE: use API_URL (not NEXT_PUBLIC_API_URL) here because NEXT_PUBLIC_*
 // vars are inlined by the compiler at build time, making runtime overrides
 // (Docker -e, k8s env) ineffective.
-const apiUrl = process.env.API_URL || "http://localhost:8000";
+const apiUrl = process.env.API_URL || "";
 console.log(`[Tripper Diary] Backend API endpoint: ${apiUrl}`);
 
 // Capture git commit hash at build time so it can be displayed in the UI.
@@ -47,8 +47,8 @@ const nextConfig: NextConfig = {
 
   // Security HTTP headers
   async headers() {
-    const apiUrl = process.env.API_URL || "http://localhost:8000";
-    const apiOrigin = new URL(apiUrl).origin;
+    const apiUrl = process.env.API_URL || "";
+    const apiPort = apiUrl ? new URL(apiUrl).origin : "";
 
     return [
       {
@@ -76,7 +76,7 @@ const nextConfig: NextConfig = {
               // Allow images from any HTTPS source (S3/MinIO/presigned URLs)
               "img-src 'self' data: blob: https:",
               // Allow API calls to our backend + any HTTPS (S3 presigned URLs)
-              `connect-src 'self' ${apiOrigin} https:`,
+              `connect-src 'self'${apiPort ? ` ${apiPort}` : ""} https:`,
               // Block everything else
               "frame-src 'none'",
               "object-src 'none'",

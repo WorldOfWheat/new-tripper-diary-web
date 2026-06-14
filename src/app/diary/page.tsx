@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Loader2 } from "lucide-react";
+import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Upload, Loader2 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -10,6 +10,7 @@ import { api, ApiEntrySummary } from "@/lib/api";
 import { formatDate } from "@/lib/formatDate";
 import { exportAllEntriesAsZip, downloadBlob } from "@/lib/exportArchive";
 import type { ExportProgress } from "@/lib/exportArchive";
+import { BulkImportModal } from "@/components/diary/BulkImportModal";
 
 const PAGE_SIZE = 30;
 
@@ -32,6 +33,7 @@ export default function DiaryListPage() {
     const [exportProgress, setExportProgress] = useState<ExportProgress | null>(null);
     const [exportStatus, setExportStatus] = useState<"idle" | "progress" | "success" | "error">("idle");
     const [exportError, setExportError] = useState<string | null>(null);
+    const [importOpen, setImportOpen] = useState(false);
 
     // Cursor-based pagination
     const cursorRef = useRef<string | null>(null);
@@ -233,6 +235,14 @@ export default function DiaryListPage() {
                             <Button
                                 variant="outline"
                                 size="sm"
+                                onClick={() => setImportOpen(true)}
+                                leftIcon={<Upload className="h-4 w-4" />}
+                            >
+                                {t("diary.import.title")}
+                            </Button>
+                            <Button
+                                variant="outline"
+                                size="sm"
                                 onClick={handleExportAll}
                                 disabled={exporting || entries.length === 0}
                                 leftIcon={exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -372,6 +382,12 @@ export default function DiaryListPage() {
                     </>
                 )}
             </div>
+
+            <BulkImportModal
+                open={importOpen}
+                onClose={() => { setImportOpen(false); loadEntries(null); }}
+                masterKey={state.stage === "authenticated" ? (state as any).masterKey : null}
+            />
         </div>
     );
 }

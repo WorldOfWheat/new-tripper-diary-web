@@ -16,9 +16,16 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
     const overlayRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const previousFocusRef = useRef<HTMLElement | null>(null);
+    const hasOpenedRef = useRef(false);
 
     useEffect(() => {
-        if (!open) return;
+        if (!open) {
+            hasOpenedRef.current = false;
+            return;
+        }
+        if (hasOpenedRef.current) return; // Already focused on initial open
+        hasOpenedRef.current = true;
+
         // Save current focus
         previousFocusRef.current = document.activeElement as HTMLElement;
         // Focus the dialog

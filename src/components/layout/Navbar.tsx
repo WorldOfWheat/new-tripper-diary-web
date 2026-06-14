@@ -1,18 +1,19 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
+import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield } from "lucide-react";
+import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield, Languages } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useAuth } from "@/components/providers/AuthProvider";
-import { useTranslation } from "@/lib/i18n";
+import { useTranslation, setLocale } from "@/lib/i18n";
 import { api } from "@/lib/api";
 import { Button } from "@/components/ui/Button";
 import { PsychedelicLogo } from "@/components/ui/PsychedelicLogo";
 
 export function Navbar() {
-    const { t } = useTranslation();
+    const { t, locale } = useTranslation();
     const pathname = usePathname();
     const { state, logout } = useAuth();
     const { theme, setTheme } = useTheme();
@@ -87,7 +88,22 @@ export function Navbar() {
                     </nav>
 
                     {/* Right side */}
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1">
+                        {/* Language toggle */}
+                        <button
+                            onClick={() => {
+                                const newLocale = locale === "zh-TW" ? "en" : "zh-TW";
+                                setLocale(newLocale);
+                                // Force page reload so all strings update
+                                window.location.reload();
+                            }}
+                            className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
+                            aria-label="Switch language"
+                        >
+                            <Languages className="h-5 w-5" />
+                            <span className="sr-only">{mounted ? (locale === "zh-TW" ? "English" : "中文") : ""}</span>
+                        </button>
+
                         <button
                             onClick={toggleTheme}
                             className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"

@@ -593,6 +593,11 @@ export const api = {
     return request('/me/telegram/status');
   },
 
+  /** Unlink Telegram account */
+  unlinkTelegram: async (): Promise<{ status: string; message: string }> => {
+    return request('/me/telegram/unlink', { method: 'POST' });
+  },
+
   // ── Master Key ──────────────────────────────────────────────────────────
 
   /** Get a challenge for master key verification */

@@ -117,7 +117,7 @@ function FriendsContent() {
                 setSearchResults((prev) =>
                     prev?.filter((u) => u.user_id !== pendingSend.userId) || null,
                 );
-                setError(`Friend request sent to ${pendingSend.displayName}!`);
+                setError(t("friends.friend_request_sent", { name: pendingSend.displayName }));
             } else if (verifyModal.type === "accept" && pendingAccept) {
                 const sodium = (await import("libsodium-wrappers-sumo")).default;
                 await sodium.ready;
@@ -138,48 +138,9 @@ function FriendsContent() {
                     prev.filter((r) => r.friend_request_id !== pendingAccept.requestId),
                 );
                 await loadData();
-
-                // After accepting, reshare all existing "friends"-visibility entries
-                try {
-                    const entriesRes = await api.getEntries();
-                    const friendEntries = (entriesRes.entries || []).filter(
-                        (e: any) => e.visibility === "friends",
-                    );
-
-                    for (const entry of friendEntries) {
-                        try {
-                            const entryDetail = await api.getEntry(entry.entry_id);
-                            if (entryDetail.entry_key_wrapped_by_master) {
-                                const { unwrapEntryKey } = await import("@/lib/crypto/entries");
-                                const { encryptEntryKeyForFriend } = await import("@/lib/crypto/friends");
-                                const entryKey = await unwrapEntryKey(
-                                    (state as any).masterKey,
-                                    entryDetail.entry_key_wrapped_by_master as any,
-                                );
-                                if (entryKey) {
-                                    const wrappedForFriend = await encryptEntryKeyForFriend(
-                                        pendingAccept.userId,
-                                        entryKey,
-                                    );
-                                    if (wrappedForFriend) {
-                                        await api.createShare({
-                                            entry_id: entry.entry_id,
-                                            to_user_id: pendingAccept.userId,
-                                            entry_key_wrapped_for_recipient: wrappedForFriend,
-                                        });
-                                    }
-                                }
-                            }
-                        } catch {
-                            // Skip
-                        }
-                    }
-                } catch {
-                    // Best-effort
-                }
             }
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Operation failed");
+            setError(err instanceof Error ? err.message : t("friends.operation_failed"));
         } finally {
             setVerifyModal(null);
             setPendingAccept(null);
@@ -507,9 +468,9 @@ function FriendsContent() {
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
-                            placeholder="Search by email address..."
+                            placeholder={t("friends.search_by_email")}
                             className="w-full pl-10 pr-4 py-3 bg-white dark:bg-zinc-900 border border-purple-200 dark:border-purple-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 text-zinc-900 dark:text-zinc-100"
-                            aria-label="Search by email"
+                            aria-label={t("friends.search_by_email")}
                         />
                     </div>
                     <Button
@@ -519,7 +480,7 @@ function FriendsContent() {
                         loading={searching}
                         leftIcon={<Search className="h-4 w-4" />}
                     >
-                        Search
+                        {t("friends.search")}
                     </Button>
                 </div>
 
@@ -528,10 +489,10 @@ function FriendsContent() {
                     <div className="mb-8">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                             <UserPlus className="h-5 w-5 text-green-500" />
-                            Search Results
+                            {t("friends.search_results")}
                         </h2>
                         {searchResults.length === 0 ? (
-                            <p className="text-zinc-500 dark:text-zinc-400 text-center py-6">No users found.</p>
+                            <p className="text-zinc-500 dark:text-zinc-400 text-center py-6">{t("friends.no_users_found")}</p>
                         ) : (
                             <div className="space-y-3">
                                 {searchResults.map((user) => (
@@ -555,7 +516,7 @@ function FriendsContent() {
                                             onClick={() => handleAddFriend(user.user_id)}
                                             loading={addingFriend === user.user_id}
                                         >
-                                            {addingFriend === user.user_id ? "Computing..." : "Add Friend"}
+                                            {addingFriend === user.user_id ? t("friends.computing") : t("friends.add_friend")}
                                         </Button>
                                     </div>
                                 ))}
@@ -600,7 +561,7 @@ function FriendsContent() {
                                             loading={acceptingId === req.friend_request_id}
                                             leftIcon={<Check className="h-4 w-4" />}
                                         >
-                                            {acceptingId === req.friend_request_id ? "Verifying..." : t("friends.accept")}
+                                            {acceptingId === req.friend_request_id ? t("friends.verifying") : t("friends.accept")}
                                         </Button>
                                         <Button
                                             variant="ghost"
@@ -661,8 +622,8 @@ function FriendsContent() {
                                             <button
                                                 onClick={() => handleShowSecurityCode(f.user.user_id, f.user.display_name)}
                                                 className="p-2 text-zinc-400 hover:text-purple-500 transition-colors rounded-lg hover:bg-purple-50 dark:hover:bg-purple-900/20"
-                                                aria-label="Security Code"
-                                                title="Show verification code"
+                                                aria-label={t("friends.security_code")}
+                                                title={t("friends.show_security_code")}
                                             >
                                                 <Shield className="h-4 w-4" />
                                             </button>

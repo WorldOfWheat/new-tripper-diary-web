@@ -372,6 +372,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
+    // Track the next batch start ID for prekey generation
+    const nextPrekeyBatchRef = useRef(1);
+
     /** Refill prekeys if the pool is running low (auto-triggered on mount) */
     const refillPrekeys = useCallback(async () => {
         const current = stateRef.current;
@@ -389,7 +392,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             const signingPrivateKey = await decryptPrivateKey(current.masterKey, identity.private_keys_wrapped_by_master);
 
-            const prekeys = await generatePrekeys(status.remaining_one_time_prekeys + 1, 50);
+            // Use batched prekey IDs to avoid collisions:
+            // Batch 1: IDs 1-50, Batch 2: IDs 51-100, Batch 3: IDs 101-150, etc.
+            const batchSize = 50;
+            const startId = nextPrekeyBatchRef.current;
+            const prekeys = await generatePrekeys(startId, batchSize);
             const signedPrekeys = [];
             for (const pk of prekeys) {
                 const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
@@ -400,16 +407,31 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 });
             }
 
+            // Advance to next batch
+            nextPrekeyBatchRef.current = startId + batchSize;
+
             await api.uploadPrekeys({
                 identity_version: identity.identity_version,
                 prekeys: signedPrekeys,
             });
 
-            console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys`);
+            console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys (batch starting at ${startId})`);
         } catch (err) {
             console.warn("Auto-refill prekeys failed:", err);
         }
     }, []);
+
+    /* ---------- Periodic prekey refill check (every 5 minutes) ---------- */
+    useEffect(() => {
+        const current = stateRef.current;
+        if (current.stage !== "authenticated" || !current.masterKey) return;
+
+        const interval = setInterval(() => {
+            refillPrekeys();
+        }, 5 * 60 * 1000); // 5 minutes
+
+        return () => clearInterval(interval);
+    }, [refillPrekeys]);
 
     /* ---------- Auto prekey refill on mount ---------- */
     useEffect(() => {

@@ -2,6 +2,7 @@
 
 import { Shield, Check, X } from "lucide-react";
 import { Button } from "@/components/ui/Button";
+import { useTranslation } from "@/lib/i18n";
 
 interface VerifyFriendModalProps {
     open: boolean;
@@ -22,6 +23,8 @@ export function VerifyFriendModal({
     onConfirm,
     onCancel,
 }: VerifyFriendModalProps) {
+    const { t } = useTranslation();
+
     if (!open) return null;
 
     return (
@@ -32,7 +35,7 @@ export function VerifyFriendModal({
                     <div className="flex items-center gap-2">
                         <Shield className="h-5 w-5 text-purple-500" />
                         <h2 className="text-lg font-bold psychedelic-text">
-                            {readonly ? "Security Code" : "Verify Identity"}
+                            {readonly ? t("friends.verify_title_view") : t("friends.verify_title")}
                         </h2>
                     </div>
                 </div>
@@ -41,13 +44,11 @@ export function VerifyFriendModal({
                 <div className="p-5 space-y-4">
                     {readonly ? (
                         <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                            Show these words to <strong className="text-zinc-900 dark:text-zinc-100">{displayName}</strong> and ask
-                            them to verify their security code matches. You can also check this in person or over a phone call.
+                            {t("friends.verify_readonly_desc", { name: displayName })}
                         </p>
                     ) : (
                         <p className="text-sm text-zinc-600 dark:text-zinc-400">
-                            Ask <strong className="text-zinc-900 dark:text-zinc-100">{displayName}</strong> to read these words aloud
-                            and confirm they match what you see. This ensures the connection is secure and no one is eavesdropping.
+                            {t("friends.verify_desc", { name: displayName })}
                         </p>
                     )}
 
@@ -72,8 +73,7 @@ export function VerifyFriendModal({
 
                     <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-xl p-3">
                         <p className="text-xs text-amber-700 dark:text-amber-400">
-                            ⚠ Only proceed if the words match. If they don't match, the server may have tampered with the keys —{" "}
-                            do not continue and report this as a security concern.
+                            {t("friends.verify_warning")}
                         </p>
                     </div>
                 </div>
@@ -86,7 +86,7 @@ export function VerifyFriendModal({
                             onClick={onCancel}
                             leftIcon={<Check className="h-4 w-4" />}
                         >
-                            Done
+                            {t("friends.verify_done")}
                         </Button>
                     ) : (
                         <>
@@ -96,7 +96,7 @@ export function VerifyFriendModal({
                                 disabled={loading}
                                 leftIcon={<X className="h-4 w-4" />}
                             >
-                                Cancel
+                                {t("friends.verify_cancel")}
                             </Button>
                             <Button
                                 variant="primary"
@@ -104,7 +104,7 @@ export function VerifyFriendModal({
                                 loading={loading}
                                 leftIcon={<Check className="h-4 w-4" />}
                             >
-                                Words Match — Confirm
+                                {t("friends.verify_confirm")}
                             </Button>
                         </>
                     )}

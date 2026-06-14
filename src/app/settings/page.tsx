@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff } from "lucide-react";
+import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff, Trash2 } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -287,7 +287,9 @@ export default function SettingsPage() {
 
     return (
         <div id="main-content" className="min-h-screen psychedelic-bg">
-            <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
+            {/* Dark overlay to improve text readability against psychedelic background — fixed so it stays covering the background on scroll */}
+            <div className="fixed inset-0 bg-black/40 pointer-events-none" />
+            <div className="relative mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
                 {/* Header */}
                 <div className="text-center mb-10">
                     <div className="h-16 w-16 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center mx-auto mb-4">
@@ -314,7 +316,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Account Info Card */}
-                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
                             <User className="h-5 w-5 text-purple-300" />
@@ -343,7 +345,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Passkey Management Card */}
-                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-cyan-500/20 flex items-center justify-center">
                             <Fingerprint className="h-5 w-5 text-cyan-300" />
@@ -376,7 +378,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Telegram Notification Card */}
-                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-sky-500/20 flex items-center justify-center">
                             <MessageCircle className="h-5 w-5 text-sky-300" />
@@ -405,6 +407,25 @@ export default function SettingsPage() {
                             <p className="text-white/60 text-sm">
                                 {t("settings.telegram.notifications_active")}
                             </p>
+                            <Button
+                                variant="secondary"
+                                size="lg"
+                                onClick={async () => {
+                                    if (!confirm(t("settings.telegram.unlink_confirm"))) return;
+                                    try {
+                                        await api.unlinkTelegram();
+                                        setTelegramLinked(false);
+                                        setTelegramChatId(null);
+                                        setStatus({ type: "success", message: t("settings.telegram.unlink_success") });
+                                    } catch (err: any) {
+                                        setStatus({ type: "error", message: err.message || "Failed to unlink Telegram" });
+                                    }
+                                }}
+                                className="w-full bg-red-500/10 text-red-200 hover:bg-red-500/20 border border-red-400/30"
+                                leftIcon={<Trash2 className="h-5 w-5" />}
+                            >
+                                {t("settings.telegram.unlink_button")}
+                            </Button>
                         </div>
                     ) : telegramCode ? (
                         <div className="space-y-4">
@@ -463,7 +484,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Login History Card */}
-                <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6">
+                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
                             <History className="h-5 w-5 text-amber-300" />

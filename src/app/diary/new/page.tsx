@@ -295,8 +295,12 @@ function EditorContent() {
 
         setSaving(true);
         try {
+            // Trim title and content before saving
+            const trimmedTitle = title.trim();
+            const trimmedContent = content.trim();
+
             // 1. Prepare text content for upload
-            const textBytes = encodeUtf8(content);
+            const textBytes = encodeUtf8(trimmedContent);
             const textChecksum = await computeSha256Base64(textBytes);
 
             const presignItems: Array<{

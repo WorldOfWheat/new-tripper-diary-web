@@ -312,7 +312,7 @@ export default function DiaryViewPage() {
                             ) : decryptedContent !== null && !decryptedContent.startsWith("⚠") ? (
                                 <div className="max-w-none">
                                     {decryptedContent.split('\n').map((line, i) => (
-                                        <p key={i} className="text-zinc-700 dark:text-zinc-300 text-xl leading-relaxed mb-3 break-words whitespace-pre-wrap">
+                                        <p key={i} className="text-zinc-700 dark:text-zinc-300 text-xl leading-relaxed break-words whitespace-pre-wrap">
                                             {line || '\u00A0'}
                                         </p>
                                     ))}

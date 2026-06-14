@@ -1,8 +1,9 @@
 "use client";
 
-import React, { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "lucide-react";
+import { DatePicker } from "@/components/ui/DatePicker";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -129,8 +130,15 @@ function EditorContent() {
     const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
     const [loadingEntry, setLoadingEntry] = useState(false);
+    const [entryDates, setEntryDates] = useState<Set<string>>(new Set());
+    const [entryDatesLoaded, setEntryDatesLoaded] = useState(false);
+    const [calendarOpened, setCalendarOpened] = useState(false);
+    const entryDatesCacheRef = useRef<Set<string> | null>(null);
 
-    const hasContent = title.trim() || content.trim() || images.length > 0;
+    const hasContent = useMemo(
+        () => title.trim() || content.trim() || images.length > 0,
+        [title, content, images]
+    );
 
     // Load existing entry for editing
     const masterKey = state.stage === "authenticated" ? state.masterKey : null;
@@ -230,6 +238,35 @@ function EditorContent() {
         return () => clearTimeout(timer);
     }, [title, content, date, starred, hasContent, saving]);
 
+    // Lazy-load entry dates when calendar is first opened, with caching
+    useEffect(() => {
+        if (!calendarOpened || entryDatesLoaded) return;
+        const loadEntryDates = async () => {
+            try {
+                // Check cache first
+                if (entryDatesCacheRef.current) {
+                    setEntryDates(entryDatesCacheRef.current);
+                    setEntryDatesLoaded(true);
+                    return;
+                }
+                // Use lightweight endpoint — only returns dates, not full entries
+                const res = await api.getEntryDates();
+                const dates = new Set<string>();
+                for (const d of (res.dates || [])) {
+                    dates.add(d);
+                }
+                setEntryDates(dates);
+                // Cache for this session
+                entryDatesCacheRef.current = dates;
+            } catch {
+                // Silently fail — highlighting is non-critical
+            } finally {
+                setEntryDatesLoaded(true);
+            }
+        };
+        loadEntryDates();
+    }, [calendarOpened, entryDatesLoaded]);
+
     // Redirect to login if needed
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -239,15 +276,16 @@ function EditorContent() {
         }
     }, [state.stage, state, router]);
 
-    // Count words: English words split by whitespace, CJK characters counted individually
-    const wordCount = content.trim() ? (() => {
+    // Memoized word count — only recalculates when content changes
+    const wordCount = useMemo(() => {
+        if (!content.trim()) return 0;
         const text = content.trim();
         const cjkCount = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/g) || []).length;
         const nonCjkText = text.replace(/[\u4e00-\u9fff\u3400-\u4dbf\uf900-\ufaff\uff00-\uffef\u3000-\u303f]/g, ' ');
         const englishWords = nonCjkText.trim() ? nonCjkText.trim().split(/\s+/).length : 0;
         return cjkCount + englishWords;
-    })() : 0;
-    const charCount = content.length;
+    }, [content]);
+    const charCount = useMemo(() => content.length, [content]);
 
     const handleSave = useCallback(async () => {
         if (!title.trim() && !content.trim()) return;
@@ -496,7 +534,7 @@ function EditorContent() {
     }
 
     return (
-        <div className="min-h-screen">
+        <div id="main-content" className="min-h-screen">
             {/* Header */}
             <div className="psychedelic-bg text-white py-6">
 
@@ -554,12 +592,13 @@ function EditorContent() {
                     className="w-full text-3xl font-bold bg-transparent border-none outline-none placeholder-zinc-300 dark:placeholder-zinc-600 text-zinc-900 dark:text-zinc-100 mb-2"
                     aria-label={t("diary.editor.title")}
                 />
-                <input
-                    type="date"
+                <DatePicker
                     value={date}
-                    onChange={(e) => setDate(e.target.value)}
-                    className="text-sm text-zinc-500 dark:text-zinc-400 bg-transparent border border-purple-200 dark:border-purple-800 rounded-lg px-3 py-1.5 mb-6 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                    aria-label={t("diary.editor.date")}
+                    onChange={setDate}
+                    label={t("diary.editor.date")}
+                    highlightedDates={entryDates}
+                    className="mb-6"
+                    onOpen={() => setCalendarOpened(true)}
                 />
                 <textarea
                     value={content}

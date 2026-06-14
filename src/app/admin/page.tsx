@@ -8,7 +8,7 @@ import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { api, getApiUrl } from "@/lib/api";
-import { formatDate } from "@/lib/formatDate";
+import { formatDate, formatDateTime } from "@/lib/formatDate";
 
 interface AdminUser {
     user_id: string;
@@ -427,15 +427,98 @@ export default function AdminPage() {
                                 <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">{t("admin.audit.configure_hint")}</p>
                             </div>
                         ) : (
-                            <div className="bg-zinc-950 dark:bg-black rounded-xl overflow-hidden border border-zinc-800">
-                                <div className="max-h-[60vh] overflow-y-auto">
-                                    <pre className="text-xs leading-relaxed font-mono p-4 text-green-400 whitespace-pre-wrap break-all">
-                                        {auditEntries.map((entry, i) => (
-                                            <div key={i} className="hover:bg-zinc-900/50">
-                                                {entry.line}
-                                            </div>
-                                        ))}
-                                    </pre>
+                            <div className="bg-white dark:bg-zinc-900 rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-800 shadow-sm">
+                                <div className="overflow-x-auto max-h-[65vh] overflow-y-auto">
+                                    <table className="w-full text-sm">
+                                        <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
+                                            <tr className="border-b border-zinc-200 dark:border-zinc-700">
+                                                <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.time")}</th>
+                                                <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.type")}</th>
+                                                <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.actor")}</th>
+                                                <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.action")}</th>
+                                                <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.target")}</th>
+                                                <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.details")}</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                            {auditEntries.map((entry, i) => {
+                                                // Strip HMAC suffix and parse JSON
+                                                let formatted = entry.line;
+                                                const hmacIdx = entry.line.lastIndexOf("|hmac=");
+                                                if (hmacIdx !== -1) {
+                                                    formatted = entry.line.slice(0, hmacIdx);
+                                                }
+                                                let parsed: Record<string, unknown> | null = null;
+                                                try {
+                                                    parsed = JSON.parse(formatted);
+                                                } catch {
+                                                    // fallback: show raw
+                                                }
+                                                if (!parsed) {
+                                                    return (
+                                                        <tr key={i} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30">
+                                                            <td colSpan={6} className="px-4 py-3 text-xs font-mono text-green-600 dark:text-green-400 break-all">{entry.line}</td>
+                                                        </tr>
+                                                    );
+                                                }
+                                                // Extract fields
+                                                const eventType = parsed.event_type as string;
+                                                const timestamp = parsed.timestamp as string;
+                                                const action = parsed.action as string | undefined;
+                                                const actorEmail = parsed.actor_email as string | undefined;
+                                                const actorId = parsed.actor_id as string | undefined;
+                                                const actorType = parsed.actor_type as string | undefined;
+                                                const targetEmail = parsed.target_email as string | undefined;
+                                                const targetUserId = parsed.target_user_id as string | undefined;
+                                                // Extract extra fields not in standard columns
+                                                const standardKeys = new Set(["event_schema_version", "event_type", "timestamp", "prev_hash", "actor_type", "actor_id", "actor_email", "action", "target_user_id", "target_email"]);
+                                                const extraFields = Object.entries(parsed).filter(([k]) => !standardKeys.has(k));
+                                                // Translate type and action
+                                                const typeLabel = t(`admin.audit.type_${eventType}` as any) || eventType;
+                                                const actionLabel = action ? (t(`admin.audit.action_${action}` as any) || action) : "";
+                                                // Actor display
+                                                const actorDisplay = actorEmail || (actorType === "admin" ? t("admin.audit.actor_self") : actorId?.slice(0, 8) || "—");
+                                                // Target display
+                                                const targetDisplay = targetEmail || (targetUserId ? targetUserId.slice(0, 8) + "…" : "—");
+                                                // Format timestamp to local time
+                                                const timeDisplay = formatDateTime(timestamp);
+                                                // Details
+                                                const detailsStr = extraFields.length > 0
+                                                    ? extraFields.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join(", ")
+                                                    : "—";
+                                                return (
+                                                    <tr key={i} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                                        <td className="px-4 py-3 text-xs text-zinc-500 dark:text-zinc-400 font-mono whitespace-nowrap">{timeDisplay}</td>
+                                                        <td className="px-4 py-3">
+                                                            <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${eventType === "admin_action"
+                                                                ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
+                                                                : eventType === "auth_failure" || eventType === "unauthorized_access"
+                                                                    ? "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300"
+                                                                    : "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300"
+                                                                }`}>{typeLabel}</span>
+                                                        </td>
+                                                        <td className="px-4 py-3 text-sm text-zinc-700 dark:text-zinc-300">{actorDisplay}</td>
+                                                        <td className="px-4 py-3 text-sm text-zinc-700 dark:text-zinc-300">{actionLabel}</td>
+                                                        <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400 font-mono">{targetDisplay}</td>
+                                                        <td className="px-4 py-3 text-xs text-zinc-400 dark:text-zinc-500">
+                                                            <div className="flex items-center gap-1.5">
+                                                                <span className="truncate max-w-[160px]" title={detailsStr}>{detailsStr}</span>
+                                                                <button
+                                                                    onClick={() => navigator.clipboard.writeText(entry.line)}
+                                                                    className="shrink-0 p-1 rounded text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-700 transition-colors"
+                                                                    title={t("common.copy")}
+                                                                >
+                                                                    <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                                                        <path strokeLinecap="round" strokeLinejoin="round" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                                                                    </svg>
+                                                                </button>
+                                                            </div>
+                                                        </td>
+                                                    </tr>
+                                                );
+                                            })}
+                                        </tbody>
+                                    </table>
                                 </div>
                             </div>
                         )}

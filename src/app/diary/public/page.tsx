@@ -36,7 +36,7 @@ export default function PublicWallPage() {
     }, []);
 
     return (
-        <div className="min-h-screen">
+        <div id="main-content" className="min-h-screen">
             <div className="psychedelic-bg text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center gap-4 mb-4">

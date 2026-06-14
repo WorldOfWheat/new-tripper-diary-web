@@ -9,7 +9,7 @@ export default function NotFoundPage() {
     const { t } = useTranslation();
 
     return (
-        <div className="flex min-h-screen items-center justify-center px-4">
+        <div id="main-content" className="flex min-h-screen items-center justify-center px-4">
             <div className="text-center max-w-md">
                 <div className="psychedelic-bg h-24 w-24 rounded-full flex items-center justify-center mx-auto mb-6">
                     <Compass className="h-12 w-12 text-white" />

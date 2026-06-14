@@ -3,7 +3,7 @@
 import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Mail, Globe, UserCheck, Shield } from "lucide-react";
+import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
@@ -42,7 +42,6 @@ export function Navbar() {
         { href: "/settings", label: t("nav.settings"), icon: Shield },
         { href: "/help", label: t("nav.help"), icon: HelpCircle },
         { href: "/about", label: t("nav.about"), icon: Info },
-        { href: "/contact", label: t("nav.contact"), icon: Mail },
         ...(isAdmin ? [{ href: "/admin", label: "Admin", icon: Shield }] : []),
     ];
 

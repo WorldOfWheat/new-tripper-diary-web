@@ -58,9 +58,9 @@ export default function HomePage() {
 
   if (state.stage === "loading" || state.stage === "unauthenticated") {
     return (
-      <div className="flex flex-1 items-center justify-center min-h-screen">
+      <div className="flex flex-1 items-center justify-center min-h-screen" role="status">
         <div className="flex flex-col items-center gap-4">
-          <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+          <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" aria-hidden="true" />
           <p className="text-zinc-500 dark:text-zinc-400">{t("common.loading")}</p>
         </div>
       </div>
@@ -70,7 +70,7 @@ export default function HomePage() {
   const displayName = state.stage === "authenticated" || state.stage === "oauth_done" ? state.displayName : "User";
 
   return (
-    <div className="min-h-screen">
+    <div id="main-content" className="min-h-screen">
       {/* Hero section */}
       <div className="psychedelic-bg text-white">
         <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
@@ -81,35 +81,35 @@ export default function HomePage() {
         </div>
       </div>
 
-      <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 -mt-8">
+      <div className="mx-auto max-w-7xl mt-3 px-4 py-8 sm:px-6 lg:px-8 -mt-8">
         {/* Stats cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-6 mb-12">
           <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow">
             <div className="flex items-center gap-3 mb-2">
-              <BookOpen className="h-6 w-6 text-purple-500" />
+              <BookOpen className="h-6 w-6 text-purple-500" aria-hidden="true" />
               <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">{t("home.entries")}</span>
             </div>
-            <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">
+            <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100" aria-live="polite" aria-atomic="true">
               {loading ? "..." : entryCount}
             </p>
           </div>
 
           <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow">
             <div className="flex items-center gap-3 mb-2">
-              <Users className="h-6 w-6 text-pink-500" />
+              <Users className="h-6 w-6 text-pink-500" aria-hidden="true" />
               <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">{t("home.friends")}</span>
             </div>
-            <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">
+            <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100" aria-live="polite" aria-atomic="true">
               {loading ? "..." : friendCount}
             </p>
           </div>
 
           <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow">
             <div className="flex items-center gap-3 mb-2">
-              <Clock className="h-6 w-6 text-orange-500" />
+              <Clock className="h-6 w-6 text-orange-500" aria-hidden="true" />
               <span className="text-sm font-medium text-zinc-500 dark:text-zinc-400">{t("home.current_time")}</span>
             </div>
-            <p className="text-lg font-bold text-zinc-900 dark:text-zinc-100 font-mono">
+            <p className="text-lg font-bold text-zinc-900 dark:text-zinc-100 font-mono" aria-live="polite" aria-atomic="true">
               {currentTime}
             </p>
           </div>
@@ -122,9 +122,10 @@ export default function HomePage() {
             <button
               onClick={() => router.push("/diary/new")}
               className="group flex flex-col items-center gap-4 p-8 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border hover:scale-[1.02] transition-all duration-200"
+              aria-label={t("home.new_entry")}
             >
-              <div className="h-16 w-16 rounded-full psychedelic-bg flex items-center justify-center group-hover:scale-110 transition-transform">
-                <Plus className="h-8 w-8 text-white" />
+              <div className="h-16 w-16 rounded-full psychedelic-bg flex items-center justify-center group-hover:scale-110 transition-transform" aria-hidden="true">
+                <Plus className="h-8 w-8 text-white" aria-hidden="true" />
               </div>
               <span className="font-semibold text-zinc-900 dark:text-zinc-100">{t("home.new_entry")}</span>
             </button>
@@ -132,9 +133,10 @@ export default function HomePage() {
             <button
               onClick={() => router.push("/friends")}
               className="group flex flex-col items-center gap-4 p-8 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border hover:scale-[1.02] transition-all duration-200"
+              aria-label={t("home.view_friends")}
             >
-              <div className="h-16 w-16 rounded-full psychedelic-bg flex items-center justify-center group-hover:scale-110 transition-transform">
-                <UserPlus className="h-8 w-8 text-white" />
+              <div className="h-16 w-16 rounded-full psychedelic-bg flex items-center justify-center group-hover:scale-110 transition-transform" aria-hidden="true">
+                <UserPlus className="h-8 w-8 text-white" aria-hidden="true" />
               </div>
               <span className="font-semibold text-zinc-900 dark:text-zinc-100">{t("home.view_friends")}</span>
             </button>
@@ -142,9 +144,10 @@ export default function HomePage() {
             <button
               onClick={() => router.push("/diary")}
               className="group flex flex-col items-center gap-4 p-8 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border hover:scale-[1.02] transition-all duration-200"
+              aria-label={t("diary.title")}
             >
-              <div className="h-16 w-16 rounded-full psychedelic-bg flex items-center justify-center group-hover:scale-110 transition-transform">
-                <Sparkles className="h-8 w-8 text-white" />
+              <div className="h-16 w-16 rounded-full psychedelic-bg flex items-center justify-center group-hover:scale-110 transition-transform" aria-hidden="true">
+                <Sparkles className="h-8 w-8 text-white" aria-hidden="true" />
               </div>
               <span className="font-semibold text-zinc-900 dark:text-zinc-100">{t("diary.title")}</span>
             </button>
@@ -153,19 +156,19 @@ export default function HomePage() {
 
         {/* Master Key Warning Banner */}
         {state.stage === "authenticated" && state.masterKey === null && (
-          <div className="mb-8 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-2xl p-6 flex items-start gap-4">
-            <AlertTriangle className="h-6 w-6 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
+          <div className="mb-8 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-2xl p-6 flex items-start gap-4" role="alert">
+            <AlertTriangle className="h-6 w-6 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" aria-hidden="true" />
             <div>
-              <h3 className="font-semibold text-amber-800 dark:text-amber-300 mb-1">Master key not set</h3>
+              <h3 className="font-semibold text-amber-800 dark:text-amber-300 mb-1">{t("about.feature.e2ee")}</h3>
               <p className="text-sm text-amber-600 dark:text-amber-400 mb-3">
-                Your diaries are not end-to-end encrypted without a master key. Set one up to protect your privacy.
+                {t("home.banner.no_master_key")}
               </p>
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => router.push("/auth/master-key")}
               >
-                Set Master Key
+                {t("home.banner.set_master_key")}
               </Button>
             </div>
           </div>
@@ -174,7 +177,7 @@ export default function HomePage() {
         {/* Security note */}
         {(!(state.stage === "authenticated") || state.masterKey !== null) && (
           <div className="bg-purple-50 dark:bg-purple-900/20 rounded-2xl p-6 psychedelic-border flex items-start gap-4">
-            <Shield className="h-6 w-6 text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" />
+            <Shield className="h-6 w-6 text-purple-600 dark:text-purple-400 flex-shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <h3 className="font-semibold text-purple-800 dark:text-purple-300 mb-1">{t("about.feature.e2ee")}</h3>
               <p className="text-sm text-purple-600 dark:text-purple-400">{t("about.feature.e2ee_desc")}</p>

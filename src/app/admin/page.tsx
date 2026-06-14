@@ -190,7 +190,7 @@ export default function AdminPage() {
 
     if (state.stage === "authenticated" && isAdmin === false) {
         return (
-            <div className="min-h-screen">
+            <div id="main-content" className="min-h-screen">
                 <div className="psychedelic-bg text-white py-12">
                     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                         <h1 className="text-3xl font-bold">Admin Panel</h1>
@@ -214,7 +214,7 @@ export default function AdminPage() {
     );
 
     return (
-        <div className="min-h-screen">
+        <div id="main-content" className="min-h-screen">
             <div className="bg-gradient-to-r from-red-600 via-purple-600 to-blue-600 text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center gap-3 mb-4">

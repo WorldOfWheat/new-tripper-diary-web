@@ -149,7 +149,7 @@ export default function DiaryListPage() {
     }
 
     return (
-        <div className="min-h-screen">
+        <div id="main-content" className="min-h-screen">
             <div className="psychedelic-bg text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <h1 className="text-3xl font-bold">{t("diary.title")}</h1>
@@ -309,8 +309,8 @@ export default function DiaryListPage() {
 
                 {/* Content */}
                 {loading ? (
-                    <div className="flex justify-center py-16">
-                        <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                    <div className="flex justify-center py-16" role="status">
+                        <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" aria-hidden="true" />
                     </div>
                 ) : error ? (
                     <div className="text-center py-16">

@@ -312,6 +312,10 @@ export interface ReplaceEntryPayloadRequest {
   payload_objects: { text_object_id: string; image_object_ids: string[] };
 }
 
+export interface EntryDatesResponse {
+  dates: string[];
+}
+
 export interface ListEntriesParams {
   from?: string | null;
   to?: string | null;
@@ -716,6 +720,11 @@ export const api = {
   getFriendEntries: async (limit?: number): Promise<ListEntriesResponse> => {
     const qs = limit ? `?limit=${limit}` : '';
     return request(`/entries/friends${qs}`);
+  },
+
+  /** Get only entry dates (for calendar highlighting) */
+  getEntryDates: async (): Promise<EntryDatesResponse> => {
+    return request('/entries/dates');
   },
 
   /** List public entries from all users */

@@ -76,7 +76,7 @@ const nextConfig: NextConfig = {
               // Allow images from any HTTPS source (S3/MinIO/presigned URLs)
               "img-src 'self' data: blob: https:",
               // Allow API calls to our backend + any HTTPS (S3 presigned URLs)
-              `connect-src 'self'${apiPort ? ` ${apiPort}` : ""} https:`,
+              `connect-src 'self'${apiPort ? ` ${apiPort}` : ""} http://localhost:8000 https:`,
               // Block everything else
               "frame-src 'none'",
               "object-src 'none'",

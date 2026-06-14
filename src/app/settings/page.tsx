@@ -20,7 +20,7 @@ interface LoginRecord {
 }
 
 // Change Master Key card component (extracted to prevent re-mount on parent re-render)
-function ChangeMasterKeyCard({ masterKey, t, onStatus }: { masterKey: Uint8Array; t: (key: string, params?: any) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void }) {
+function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: any) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
     const [open, setOpen] = useState(false);
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
@@ -84,6 +84,8 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus }: { masterKey: Uint8Array
 
             onStatus({ type: "success", message: t("settings.master_key.success") });
             setOpen(false);
+            // Force logout so user re-authenticates with a refreshed token
+            onLogout();
             setCurrentPassword("");
             setNewPassword("");
             setConfirmPassword("");
@@ -178,7 +180,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus }: { masterKey: Uint8Array
 export default function SettingsPage() {
     const { t, locale } = useTranslation();
     const router = useRouter();
-    const { state, registerPasskey } = useAuth();
+    const { state, registerPasskey, logout } = useAuth();
     const [status, setStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
     const [registering, setRegistering] = useState(false);
     const [loginRecords, setLoginRecords] = useState<LoginRecord[]>([]);
@@ -457,7 +459,7 @@ export default function SettingsPage() {
 
                 {/* Change Master Key Card */}
                 {state.stage === "authenticated" && state.masterKey && (
-                    <ChangeMasterKeyCard masterKey={state.masterKey} t={t} onStatus={setStatus} />
+                    <ChangeMasterKeyCard masterKey={state.masterKey} t={t} onStatus={setStatus} onLogout={logout} />
                 )}
 
                 {/* Login History Card */}

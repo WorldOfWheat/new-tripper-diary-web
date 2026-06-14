@@ -388,14 +388,14 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
 
                         {/* Calendar grid */}
                         <div role="grid" aria-label={`${months[viewMonth]} ${viewYear}`}>
-                            {/* Weekday headers */}
-                            <div role="row" className="flex mb-1">
+                            {/* Weekday headers - CSS grid for perfect alignment */}
+                            <div role="row" className="grid grid-cols-7 gap-0.5 mb-1">
                                 {weekdays.map((wd, i) => (
                                     <div
                                         key={wd}
                                         role="columnheader"
                                         aria-label={weekdaysFull[i]}
-                                        className="w-9 h-8 m-0.5 flex items-center justify-center text-xs font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider"
+                                        className="flex items-center justify-center h-8 text-xs font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider"
                                     >
                                         {wd.slice(0, 2)}
                                     </div>
@@ -404,11 +404,11 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
 
                             {/* Calendar rows */}
                             {grid.map((row, ri) => (
-                                <div key={ri} role="row" className="flex">
+                                <div key={ri} role="row" className="grid grid-cols-7 gap-0.5">
                                     {row.map(({ day, pos }) => {
                                         if (day === null) {
                                             return (
-                                                <div key={`e-${pos}`} role="gridcell" className="w-9 h-9 m-0.5" />
+                                                <div key={`e-${pos}`} role="gridcell" />
                                             );
                                         }
                                         const dateStr = formatDate(viewYear, viewMonth, day);
@@ -420,7 +420,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                             + (hasEntry ? `, has diary entry${highlightedDates && highlightedDates.size > 1 ? 's' : ''}` : '');
 
                                         return (
-                                            <div key={day} role="gridcell" className="relative">
+                                            <div key={day} role="gridcell">
                                                 <button
                                                     ref={(el) => {
                                                         if (el) dayRefs.current.set(day, el);
@@ -432,7 +432,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                                     onKeyDown={(e) => handleDayKeyDown(e, day)}
                                                     aria-label={ariaLabel}
                                                     aria-current={isSelected ? "date" : undefined}
-                                                    className={`w-9 h-9 m-0.5 rounded-lg text-sm font-medium transition-all duration-150 relative
+                                                    className={`w-full aspect-square rounded-lg text-sm font-medium transition-all duration-150 relative
                                                         ${isSelected
                                                             ? "bg-gradient-to-r from-purple-600 via-pink-500 to-orange-400 text-white shadow-md scale-105"
                                                             : isToday

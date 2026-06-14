@@ -2,12 +2,15 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink } from "lucide-react";
+import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/formatDate";
+import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
+import type { CipherEnvelope } from "@/lib/crypto/types";
+import { Modal } from "@/components/ui/Modal";
 
 interface LoginRecord {
     id: string;
@@ -16,10 +19,168 @@ interface LoginRecord {
     created_at: string;
 }
 
+// Change Master Key card component (extracted to prevent re-mount on parent re-render)
+function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: any) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
+    const [open, setOpen] = useState(false);
+    const [currentPassword, setCurrentPassword] = useState("");
+    const [newPassword, setNewPassword] = useState("");
+    const [confirmPassword, setConfirmPassword] = useState("");
+    const [changing, setChanging] = useState(false);
+    const [showCurrent, setShowCurrent] = useState(false);
+    const [showNew, setShowNew] = useState(false);
+    const [showConfirm, setShowConfirm] = useState(false);
+    const [error, setError] = useState<string | null>(null);
+
+    const handleChange = useCallback(async () => {
+        setError(null);
+        if (!masterKey) {
+            setError(t("settings.master_key.no_current"));
+            return;
+        }
+        if (newPassword.length < 6) {
+            setError(t("settings.master_key.password_too_short"));
+            return;
+        }
+        if (newPassword !== confirmPassword) {
+            setError(t("settings.master_key.password_mismatch"));
+            return;
+        }
+
+        setChanging(true);
+        try {
+            const challenge = await api.getChallenge();
+            const challengeId = challenge.challenge_id;
+            const challengeB64 = challenge.challenge_b64;
+            const oldProofB64 = await signChallenge(masterKey, challengeB64);
+            const newSetup = await setupMasterKey(newPassword);
+
+            let newPrivateKeysWrapped: CipherEnvelope | undefined;
+            try {
+                const identity = await api.getCryptoIdentity();
+                if (identity) {
+                    const sodium = (await import("libsodium-wrappers-sumo")).default;
+                    await sodium.ready;
+                    const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
+                    const unwrappedPk = await unwrapEntryKey(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+                    newPrivateKeysWrapped = await wrapEntryKey(newSetup.masterKey, unwrappedPk);
+                }
+            } catch {
+                // No crypto identity exists; that's fine
+            }
+
+            await api.changeMasterKey({
+                old_challenge_id: challengeId,
+                old_proof_b64: oldProofB64,
+                new_verifier: {
+                    verifier_version: 1,
+                    kdf_params: { name: "argon2id", m: newSetup.kdfParams.opslimit, t: 1, p: 1 },
+                    salt_b64: newSetup.kdfParams.salt_b64,
+                    verifier_b64: newSetup.verifier_b64,
+                },
+                new_private_keys_wrapped_by_master: newPrivateKeysWrapped || {
+                    ciphertext_b64: "", alg: "XChaCha20-Poly1305", nonce_b64: "", version: 1,
+                },
+            });
+
+            onStatus({ type: "success", message: t("settings.master_key.success") });
+            setOpen(false);
+            // Force logout so user re-authenticates with a refreshed token
+            onLogout();
+            setCurrentPassword("");
+            setNewPassword("");
+            setConfirmPassword("");
+        } catch (err: any) {
+            setError(err.message || t("settings.master_key.error"));
+        } finally {
+            setChanging(false);
+        }
+    }, [masterKey, currentPassword, newPassword, confirmPassword, t, onStatus]);
+
+    return (
+        <>
+            <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="flex items-center gap-3 mb-4">
+                    <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
+                        <KeyRound className="h-5 w-5 text-amber-300" />
+                    </div>
+                    <div>
+                        <h2 className="text-lg font-semibold text-white">{t("settings.master_key.title")}</h2>
+                        <p className="text-sm text-white/50">{t("settings.master_key.desc")}</p>
+                    </div>
+                </div>
+                <Button variant="secondary" size="lg" onClick={() => setOpen(true)}
+                    className="w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
+                    leftIcon={<KeyRound className="h-5 w-5" />}>
+                    {t("settings.master_key.change")}
+                </Button>
+            </div>
+
+            <Modal open={open} onClose={() => { if (!changing) { setOpen(false); setError(null); } }}
+                title={t("settings.master_key.title")}
+                footer={
+                    <div className="flex justify-end gap-2">
+                        <Button variant="ghost" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
+                            {t("common.cancel")}
+                        </Button>
+                        <Button variant="primary" onClick={handleChange} loading={changing}
+                            disabled={changing || !currentPassword || !newPassword || !confirmPassword}>
+                            {changing ? t("settings.master_key.changing") : t("settings.master_key.change")}
+                        </Button>
+                    </div>
+                }>
+                <div className="space-y-4">
+                    {error && (
+                        <div className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
+                    )}
+                    <div>
+                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.current_password")}</label>
+                        <div className="relative">
+                            <input type={showCurrent ? "text" : "password"} value={currentPassword}
+                                onChange={(e) => setCurrentPassword(e.target.value)}
+                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                placeholder="••••••••" />
+                            <button type="button" onClick={() => setShowCurrent(!showCurrent)}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                        </div>
+                    </div>
+                    <div>
+                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.new_password")}</label>
+                        <div className="relative">
+                            <input type={showNew ? "text" : "password"} value={newPassword}
+                                onChange={(e) => setNewPassword(e.target.value)}
+                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                placeholder="••••••••" />
+                            <button type="button" onClick={() => setShowNew(!showNew)}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                        </div>
+                    </div>
+                    <div>
+                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.confirm_password")}</label>
+                        <div className="relative">
+                            <input type={showConfirm ? "text" : "password"} value={confirmPassword}
+                                onChange={(e) => setConfirmPassword(e.target.value)}
+                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                placeholder="••••••••" />
+                            <button type="button" onClick={() => setShowConfirm(!showConfirm)}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </Modal>
+        </>
+    );
+}
+
 export default function SettingsPage() {
     const { t, locale } = useTranslation();
     const router = useRouter();
-    const { state, registerPasskey } = useAuth();
+    const { state, registerPasskey, logout } = useAuth();
     const [status, setStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
     const [registering, setRegistering] = useState(false);
     const [loginRecords, setLoginRecords] = useState<LoginRecord[]>([]);
@@ -295,6 +456,11 @@ export default function SettingsPage() {
                         </div>
                     )}
                 </div>
+
+                {/* Change Master Key Card */}
+                {state.stage === "authenticated" && state.masterKey && (
+                    <ChangeMasterKeyCard masterKey={state.masterKey} t={t} onStatus={setStatus} onLogout={logout} />
+                )}
 
                 {/* Login History Card */}
                 <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6">

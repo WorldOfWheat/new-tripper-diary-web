@@ -4,6 +4,7 @@ import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
+import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { api, getApiUrl } from "@/lib/api";
@@ -26,6 +27,7 @@ interface AuditLogEntry {
 type Tab = "users" | "telegram" | "audit-log";
 
 export default function AdminPage() {
+    const { t } = useTranslation();
     const router = useRouter();
     const { state } = useAuth();
     const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
@@ -193,15 +195,15 @@ export default function AdminPage() {
             <div id="main-content" className="min-h-screen">
                 <div className="psychedelic-bg text-white py-12">
                     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                        <h1 className="text-3xl font-bold">Admin Panel</h1>
+                        <h1 className="text-3xl font-bold">{t("admin.title")}</h1>
                     </div>
                 </div>
                 <div className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8 text-center">
                     <Shield className="h-16 w-16 text-red-400 mx-auto mb-4" />
-                    <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 mb-2">Access Denied</h2>
-                    <p className="text-zinc-500 dark:text-zinc-400">You do not have admin privileges.</p>
+                    <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 mb-2">{t("admin.access_denied")}</h2>
+                    <p className="text-zinc-500 dark:text-zinc-400">{t("admin.no_privileges")}</p>
                     <Button variant="outline" className="mt-6" onClick={() => router.push("/")}>
-                        <ChevronLeft className="h-4 w-4 mr-1" /> Go Home
+                        <ChevronLeft className="h-4 w-4 mr-1" /> {t("admin.go_home")}
                     </Button>
                 </div>
             </div>
@@ -219,9 +221,9 @@ export default function AdminPage() {
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center gap-3 mb-4">
                         <Shield className="h-8 w-8" />
-                        <h1 className="text-3xl font-bold">Admin Panel</h1>
+                        <h1 className="text-3xl font-bold">{t("admin.title")}</h1>
                     </div>
-                    <p className="text-white/70">User management and moderation</p>
+                    <p className="text-white/70">{t("admin.panel_desc")}</p>
                 </div>
             </div>
 
@@ -236,7 +238,7 @@ export default function AdminPage() {
                             }`}
                     >
                         <Users className="h-4 w-4" />
-                        Users
+                        {t("admin.tab.users")}
                     </button>
                     <button
                         onClick={() => setActiveTab("audit-log")}
@@ -246,7 +248,7 @@ export default function AdminPage() {
                             }`}
                     >
                         <ScrollText className="h-4 w-4" />
-                        Audit Log
+                        {t("admin.tab.audit_log")}
                     </button>
                     <button
                         onClick={() => setActiveTab("telegram")}
@@ -256,7 +258,7 @@ export default function AdminPage() {
                             }`}
                     >
                         <MessageCircle className="h-4 w-4" />
-                        Telegram
+                        {t("admin.tab.telegram")}
                     </button>
                 </div>
             </div>
@@ -279,12 +281,12 @@ export default function AdminPage() {
                                     type="text"
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
-                                    placeholder="Search users by name or email..."
+                                    placeholder={t("admin.search_placeholder")}
                                     className="w-full pl-10 pr-4 py-3 bg-white dark:bg-zinc-900 border border-red-200 dark:border-red-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 text-zinc-900 dark:text-zinc-100"
                                 />
                             </div>
                             <Button variant="outline" size="sm" onClick={loadUsers} leftIcon={<RefreshCw className="h-4 w-4" />}>
-                                Refresh
+                                {t("admin.refresh")}
                             </Button>
                         </div>
 
@@ -292,15 +294,15 @@ export default function AdminPage() {
                         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
                             <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
                                 <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">{users.length}</p>
-                                <p className="text-sm text-zinc-500 dark:text-zinc-400">Total Users</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.total_users")}</p>
                             </div>
                             <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
                                 <p className="text-3xl font-bold text-green-600">{users.filter((u) => u.has_master_key).length}</p>
-                                <p className="text-sm text-zinc-500 dark:text-zinc-400">With Master Key</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.with_master_key")}</p>
                             </div>
                             <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
                                 <p className="text-3xl font-bold text-purple-600">{users.reduce((sum, u) => sum + u.entry_count, 0)}</p>
-                                <p className="text-sm text-zinc-500 dark:text-zinc-400">Total Entries</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.total_entries")}</p>
                             </div>
                         </div>
 
@@ -312,19 +314,19 @@ export default function AdminPage() {
                         ) : filteredUsers.length === 0 ? (
                             <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                                 <Users className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
-                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">No users found.</p>
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.users_empty")}</p>
                             </div>
                         ) : (
                             <div className="overflow-x-auto">
                                 <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
                                     <thead>
                                         <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
-                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Name</th>
-                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Email</th>
-                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Master Key</th>
-                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Entries</th>
-                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Created</th>
-                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Actions</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.name")}</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.email")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.master_key")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.entries")}</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.created")}</th>
+                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.actions")}</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
@@ -347,11 +349,11 @@ export default function AdminPage() {
                                                     {user.has_master_key ? (
                                                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300">
                                                             <Key className="h-3 w-3 mr-1" />
-                                                            Yes
+                                                            {t("admin.yes")}
                                                         </span>
                                                     ) : (
                                                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
-                                                            No
+                                                            {t("admin.no")}
                                                         </span>
                                                     )}
                                                 </td>
@@ -367,7 +369,7 @@ export default function AdminPage() {
                                                             onClick={() => setResetMkConfirm(user.user_id)}
                                                             disabled={!user.has_master_key || actionLoading === user.user_id}
                                                             className="p-2 rounded-lg text-zinc-400 hover:text-amber-500 transition-colors hover:bg-amber-50 dark:hover:bg-amber-900/20 disabled:opacity-30 disabled:cursor-not-allowed"
-                                                            title="Reset master key"
+                                                            title={t("admin.reset_master_key")}
                                                         >
                                                             <Key className="h-4 w-4" />
                                                         </button>
@@ -375,7 +377,7 @@ export default function AdminPage() {
                                                             onClick={() => setDeleteUserConfirm(user.user_id)}
                                                             disabled={actionLoading === user.user_id}
                                                             className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
-                                                            title="Delete user"
+                                                            title={t("admin.delete")}
                                                         >
                                                             <Trash2 className="h-4 w-4" />
                                                         </button>
@@ -397,9 +399,9 @@ export default function AdminPage() {
                             <div className="flex items-center gap-2">
                                 <ScrollText className="h-5 w-5 text-zinc-500" />
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                                    {auditTotal} total entries
+                                    {t("admin.audit.total_entries", { count: auditTotal })}
                                     {auditTruncated && (
-                                        <span className="ml-1 text-amber-500">(showing last 200)</span>
+                                        <span className="ml-1 text-amber-500">{t("admin.audit.showing_last", { count: 200 })}</span>
                                     )}
                                 </p>
                             </div>
@@ -410,7 +412,7 @@ export default function AdminPage() {
                                 leftIcon={<RefreshCw className="h-4 w-4" />}
                                 loading={auditLoading}
                             >
-                                Refresh
+                                {t("admin.refresh")}
                             </Button>
                         </div>
 
@@ -421,8 +423,8 @@ export default function AdminPage() {
                         ) : auditEntries.length === 0 ? (
                             <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                                 <ScrollText className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
-                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">No audit log entries found.</p>
-                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">Configure AUDIT_LOG_PATH to enable audit logging.</p>
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.audit.empty")}</p>
+                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">{t("admin.audit.configure_hint")}</p>
                             </div>
                         ) : (
                             <div className="bg-zinc-950 dark:bg-black rounded-xl overflow-hidden border border-zinc-800">
@@ -446,7 +448,7 @@ export default function AdminPage() {
                         <div className="flex items-center justify-between mb-4">
                             <div className="flex items-center gap-2">
                                 <MessageCircle className="h-5 w-5 text-zinc-500" />
-                                <p className="text-sm text-zinc-500 dark:text-zinc-400">Telegram Bot Webhook Configuration</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.telegram.config")}</p>
                             </div>
                             <Button
                                 variant="outline"
@@ -455,7 +457,7 @@ export default function AdminPage() {
                                 leftIcon={<RefreshCw className="h-4 w-4" />}
                                 loading={webhookLoading}
                             >
-                                Refresh
+                                {t("admin.refresh")}
                             </Button>
                         </div>
 
@@ -467,7 +469,7 @@ export default function AdminPage() {
                         ) : webhookStatus === null ? (
                             <div className="flex justify-center py-8">
                                 <Button variant="secondary" onClick={loadWebhookStatus}>
-                                    Load Status
+                                    {t("admin.telegram.load_status")}
                                 </Button>
                             </div>
                         ) : (
@@ -480,7 +482,7 @@ export default function AdminPage() {
                                     <div className="flex items-center gap-3 mb-3">
                                         <div className={`h-3 w-3 rounded-full ${webhookStatus.configured ? "bg-green-500" : "bg-amber-500"}`} />
                                         <p className="font-semibold text-zinc-900 dark:text-zinc-100">
-                                            {webhookStatus.configured ? "Webhook configured" : "Webhook not configured"}
+                                            {webhookStatus.configured ? t("admin.telegram.configured") : t("admin.telegram.not_configured")}
                                         </p>
                                     </div>
                                     {webhookStatus.url && (
@@ -496,7 +498,7 @@ export default function AdminPage() {
 
                                 {/* Set webhook form */}
                                 <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 border border-zinc-200 dark:border-zinc-800">
-                                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-3">Set Webhook URL</h3>
+                                    <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100 mb-3">{t("admin.telegram.set_url")}</h3>
                                     <div className="flex gap-2">
                                         <input
                                             type="text"
@@ -513,7 +515,7 @@ export default function AdminPage() {
                                             disabled={webhookSetting || !webhookUrl}
                                             leftIcon={<ExternalLink className="h-4 w-4" />}
                                         >
-                                            Set
+                                            {t("admin.telegram.set")}
                                         </Button>
                                     </div>
                                 </div>
@@ -529,7 +531,7 @@ export default function AdminPage() {
                                         className="text-red-500 border-red-300 hover:bg-red-50 dark:hover:bg-red-900/20"
                                         leftIcon={<Trash className="h-4 w-4" />}
                                     >
-                                        Delete Webhook
+                                        {t("admin.telegram.delete")}
                                     </Button>
                                 )}
                             </div>
@@ -542,9 +544,9 @@ export default function AdminPage() {
                 open={!!deleteUserConfirm}
                 onClose={() => setDeleteUserConfirm(null)}
                 onConfirm={handleDeleteUser}
-                title="Delete User"
-                message="Are you sure you want to delete this user and all their data? This action cannot be undone."
-                confirmLabel="Delete User"
+                title={t("admin.delete_user_title")}
+                message={t("admin.delete_user_message")}
+                confirmLabel={t("admin.delete_user_confirm")}
                 loading={actionLoading === deleteUserConfirm}
             />
 
@@ -552,9 +554,9 @@ export default function AdminPage() {
                 open={!!resetMkConfirm}
                 onClose={() => setResetMkConfirm(null)}
                 onConfirm={handleResetMasterKey}
-                title="Reset Master Key"
-                message="This will delete the user's master key, crypto identity, and prekeys. They will need to re-setup their master key. Their entries will be preserved but decryption keys will be cleared. Continue?"
-                confirmLabel="Reset Master Key"
+                title={t("admin.reset_key_title")}
+                message={t("admin.reset_key_message")}
+                confirmLabel={t("admin.reset_key_confirm")}
                 loading={actionLoading === resetMkConfirm}
             />
         </div>

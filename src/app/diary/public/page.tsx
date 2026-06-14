@@ -43,9 +43,9 @@ export default function PublicWallPage() {
                         <button onClick={() => router.push("/diary")} className="text-white/70 hover:text-white">
                             <ArrowLeft className="h-5 w-5" />
                         </button>
-                        <h1 className="text-3xl font-bold">Public Wall</h1>
+                        <h1 className="text-3xl font-bold">{t("diary.public_wall.title")}</h1>
                     </div>
-                    <p className="text-white/70">Public diaries from everyone</p>
+                    <p className="text-white/70">{t("diary.public_wall.desc")}</p>
                 </div>
             </div>
 
@@ -62,7 +62,7 @@ export default function PublicWallPage() {
                 ) : entries.length === 0 ? (
                     <div className="text-center py-16">
                         <Globe className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
-                        <p className="text-zinc-500 dark:text-zinc-400 text-lg">No public entries yet.</p>
+                        <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("diary.public_wall.empty")}</p>
                     </div>
                 ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">

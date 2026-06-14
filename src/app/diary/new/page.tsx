@@ -617,7 +617,7 @@ function EditorContent() {
 
                 {/* Visibility Selector */}
                 <div className="mb-6">
-                    <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">Visibility</h3>
+                    <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">{t("diary.editor.visibility") || "Visibility"}</h3>
                     <div className="flex gap-2">
                         <button
                             type="button"
@@ -628,7 +628,7 @@ function EditorContent() {
                                 }`}
                         >
                             <EyeOff className="h-4 w-4" />
-                            Private
+                            {t("diary.visibility.private")}
                         </button>
                         <button
                             type="button"
@@ -639,7 +639,7 @@ function EditorContent() {
                                 }`}
                         >
                             <Users className="h-4 w-4" />
-                            Friends
+                            {t("diary.visibility.friends")}
                         </button>
                         <button
                             type="button"
@@ -650,14 +650,14 @@ function EditorContent() {
                                 }`}
                         >
                             <Globe className="h-4 w-4" />
-                            Public
+                            {t("diary.visibility.public")}
                         </button>
                     </div>
                     {visibility === "public" && (
                         <div className="mt-3 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-xl p-3 flex items-start gap-2">
                             <AlertTriangle className="h-4 w-4 text-amber-500 flex-shrink-0 mt-0.5" />
                             <p className="text-xs text-amber-700 dark:text-amber-400">
-                                Public entries will not be encrypted. Anyone can view them.
+                                {t("diary.visibility.hint_public")}
                             </p>
                         </div>
                     )}
@@ -665,7 +665,7 @@ function EditorContent() {
                         <div className="mt-3 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-700/30 rounded-xl p-3 flex items-start gap-2">
                             <Users className="h-4 w-4 text-green-500 flex-shrink-0 mt-0.5" />
                             <p className="text-xs text-green-700 dark:text-green-400">
-                                Visible to your friends. Will be encrypted.
+                                {t("diary.visibility.hint_friends")}
                             </p>
                         </div>
                     )}

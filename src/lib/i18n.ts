@@ -3,6 +3,8 @@
  * Supports zh-TW and en.
  */
 
+import { useState, useEffect, useCallback, useRef } from "react";
+
 export type Locale = 'zh-TW' | 'en';
 
 const translations: Record<Locale, Record<string, string>> = {
@@ -180,7 +182,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.passkey.no_passkeys': '尚未註冊任何 Passkey',
     'settings.passkey.registered_at': '註冊時間',
     'settings.login_history.title': '登入紀錄',
-    'settings.login_history.desc': '最近 50 次登入紀錄（含 IP 與時間）',
+    'settings.login_history.desc': '最近 5 次登入紀錄（含 IP 與時間）',
     'settings.login_history.method': '登入方式',
     'settings.login_history.ip': 'IP 位址',
     'settings.login_history.time': '時間',
@@ -195,9 +197,6 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.telegram.notifications_active': '登入通知將會發送到 Telegram。',
     'settings.telegram.not_linked': '尚未連結 Telegram 帳號。綁定後，當有人登入您的帳號時，您會收到 Telegram 通知。',
     'settings.telegram.link_button': '連結 Telegram',
-    'settings.telegram.instructions': '請按照以下步驟將您的 Telegram 帳號與 Tripper Diary 綁定：',
-    'settings.telegram.code_expires': '此驗證碼將在 5 分鐘後過期',
-    'settings.master_key.title': '更改主密鑰',
     'settings.master_key.desc': '重新設定您的主密碼，並重新加密您的加密身分私鑰。',
     'settings.master_key.current_password': '目前主密碼',
     'settings.master_key.new_password': '新主密碼',
@@ -241,6 +240,23 @@ const translations: Record<Locale, Record<string, string>> = {
     'auth.login.registration_disabled_hint': '目前管理者已關閉新用戶註冊。',
     'friends.remove_confirm': '確定要移除這位好友嗎？',
     'friends.no_matching': '沒有符合的好友',
+    'friends.search_results': '搜尋結果',
+    'friends.no_users_found': '找不到使用者。',
+    'friends.computing': '計算中...',
+    'friends.verifying': '驗證中...',
+    'friends.friend_request_sent': '已向 {name} 發送好友邀請！',
+    'friends.operation_failed': '操作失敗',
+    'friends.search_by_email': '透過 Email 搜尋使用者...',
+    'friends.security_code': '安全碼',
+    'friends.show_security_code': '顯示驗證碼',
+    'friends.verify_title_view': '安全碼',
+    'friends.verify_title': '驗證身分',
+    'friends.verify_readonly_desc': '向 {name} 展示這些詞彙，並請他們確認安全碼是否相符。您也可以當面或透過電話進行確認。',
+    'friends.verify_desc': '請要求 {name} 朗讀這些詞彙，並確認與您看到的相符。這可確保連線安全，沒有人在中間竊聽。',
+    'friends.verify_warning': '⚠ 僅在詞彙相符時繼續。如果不相符，伺服器可能已篡改金鑰 — 請勿繼續操作並回報此安全問題。',
+    'friends.verify_done': '完成',
+    'friends.verify_cancel': '取消',
+    'friends.verify_confirm': '詞彙相符 — 確認',
     'home.banner.no_master_key': '沒有主密鑰，日記不會被端對端加密。設定主密鑰來保護您的隱私。',
     'home.banner.set_master_key': '設定主密鑰',
     'diary.export_all': '封存所有日記',
@@ -487,7 +503,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.passkey.no_passkeys': 'No passkeys registered yet',
     'settings.passkey.registered_at': 'Registered at',
     'settings.login_history.title': 'Login History',
-    'settings.login_history.desc': 'Last 50 login records (IP and timestamp)',
+    'settings.login_history.desc': 'Last 5 login records (IP and timestamp)',
     'settings.login_history.method': 'Method',
     'settings.login_history.ip': 'IP Address',
     'settings.login_history.time': 'Time',
@@ -548,6 +564,23 @@ const translations: Record<Locale, Record<string, string>> = {
     'auth.login.registration_disabled_hint': 'New user registration is currently disabled by the administrator.',
     'friends.remove_confirm': 'Are you sure you want to remove this friend?',
     'friends.no_matching': 'No matching friends',
+    'friends.search_results': 'Search Results',
+    'friends.no_users_found': 'No users found.',
+    'friends.computing': 'Computing...',
+    'friends.verifying': 'Verifying...',
+    'friends.friend_request_sent': 'Friend request sent to {name}!',
+    'friends.operation_failed': 'Operation failed',
+    'friends.search_by_email': 'Search by email address...',
+    'friends.security_code': 'Security Code',
+    'friends.show_security_code': 'Show verification code',
+    'friends.verify_title_view': 'Security Code',
+    'friends.verify_title': 'Verify Identity',
+    'friends.verify_readonly_desc': 'Show these words to {name} and ask them to verify their security code matches. You can also check this in person or over a phone call.',
+    'friends.verify_desc': 'Ask {name} to read these words aloud and confirm they match what you see. This ensures the connection is secure and no one is eavesdropping.',
+    'friends.verify_warning': '⚠ Only proceed if the words match. If they don\'t match, the server may have tampered with the keys — do not continue and report this as a security concern.',
+    'friends.verify_done': 'Done',
+    'friends.verify_cancel': 'Cancel',
+    'friends.verify_confirm': 'Words Match — Confirm',
     'home.banner.no_master_key': 'Your diaries are not end-to-end encrypted without a master key. Set one up to protect your privacy.',
     'home.banner.set_master_key': 'Set Master Key',
     'diary.export_all': 'Export All Diaries',
@@ -656,6 +689,37 @@ export function t(key: string, params?: Record<string, string | number>): string
   return text;
 }
 
+let _ssrLocale: Locale = 'zh-TW';
+
+export function setSsrLocale(locale: Locale) {
+  _ssrLocale = locale;
+}
+
 export function useTranslation() {
-  return { t, locale: getLocale(), setLocale };
+  const [locale, setLocaleState] = useState<Locale>('zh-TW');
+  const [mounted, setMounted] = useState(false);
+  const localeRef = useRef(_ssrLocale);
+
+  useEffect(() => {
+    const actual = getLocale();
+    localeRef.current = actual;
+    setMounted(true);
+    setLocaleState(actual);
+  }, []);
+
+  const t = useCallback(
+    (key: string, params?: Record<string, string | number>) => {
+      const effectiveLocale = mounted ? locale : localeRef.current;
+      let text = translations[effectiveLocale]?.[key] || translations['en']?.[key] || key;
+      if (params) {
+        Object.entries(params).forEach(([k, v]) => {
+          text = text.replace(`{${k}}`, String(v));
+        });
+      }
+      return text;
+    },
+    [mounted, locale],
+  );
+
+  return { t, locale: mounted ? locale : _ssrLocale, setLocale };
 }

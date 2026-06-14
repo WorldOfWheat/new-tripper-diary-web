@@ -71,12 +71,8 @@ export function formatDateTime(
 ): string {
     const locale = getDateFormatLocale();
     const defaultOptions: Intl.DateTimeFormatOptions = options ?? {
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
+        dateStyle: "short",
+        timeStyle: "medium",
     };
 
     return parseDate(iso).toLocaleString(locale, defaultOptions);

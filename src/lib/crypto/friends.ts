@@ -172,8 +172,9 @@ export const decryptWithSharedSecret = async (sharedSecret: Uint8Array, envelope
 export async function encryptEntryKeyForFriend(
   friendUserId: string,
   entryKey: Uint8Array,
+  masterKey?: Uint8Array,
 ): Promise<CipherEnvelope | null> {
-  const secret = await loadSharedSecret(friendUserId);
+  const secret = await loadSharedSecret(friendUserId, masterKey);
   if (!secret) return null;
   return await encryptWithSharedSecret(secret, entryKey);
 }
@@ -184,8 +185,9 @@ export async function encryptEntryKeyForFriend(
 export async function decryptEntryKeyFromFriend(
   friendUserId: string,
   envelope: CipherEnvelope,
+  masterKey?: Uint8Array,
 ): Promise<Uint8Array | null> {
-  const secret = await loadSharedSecret(friendUserId);
+  const secret = await loadSharedSecret(friendUserId, masterKey);
   if (!secret) return null;
   return await decryptWithSharedSecret(secret, envelope);
 }

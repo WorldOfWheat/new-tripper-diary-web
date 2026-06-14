@@ -95,14 +95,14 @@ export default function DiaryViewPage() {
 
                         // 2. For friends' entries: use share-key + shared secret
                         if (!entryKey && !isOwnEntry && ownerId) {
-                            try {
-                                const shareKeyRes = await api.getEntryShareKey(id);
-                                if (shareKeyRes?.entry_key_wrapped_for_recipient) {
-                                    const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
-                                    entryKey = await decryptEntryKeyFromFriend(ownerId, shareKeyRes.entry_key_wrapped_for_recipient as CipherEnvelope);
-                                }
-                            } catch {
-                                console.warn("Could not decrypt shared entry");
+                            const shareKeyRes = await api.getEntryShareKey(id);
+                            if (shareKeyRes?.entry_key_wrapped_for_recipient) {
+                                const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
+                                entryKey = await decryptEntryKeyFromFriend(
+                                    ownerId,
+                                    shareKeyRes.entry_key_wrapped_for_recipient as CipherEnvelope,
+                                    state.stage === "authenticated" ? state.masterKey : undefined,
+                                );
                             }
                         }
 

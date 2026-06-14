@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Globe, Mail, Code2 } from "lucide-react";
+import { Info, Mail, Code2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
 import { useEffect, useState } from "react";
 
@@ -54,27 +54,19 @@ export function Footer() {
                         >
                             {t("nav.about")}
                         </Link>
-                        <Link
-                            href="/contact"
-                            className="text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
-                        >
-                            {t("nav.contact")}
-                        </Link>
                     </nav>
                     <div className="flex items-center gap-4">
-                        <a
-                            href="https://github.com"
-                            target="_blank"
-                            rel="noopener noreferrer"
+                        <Link
+                            href="/about"
                             className="text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
-                            aria-label={t("contact.github")}
+                            aria-label={t("nav.about")}
                         >
-                            <Globe className="h-5 w-5" />
-                        </a>
+                            <Info className="h-5 w-5" />
+                        </Link>
                         <a
-                            href="mailto:support@tripper-diary.app"
+                            href="mailto:4b2g0003@stust.edu.tw"
                             className="text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
-                            aria-label={t("contact.email")}
+                            aria-label={t("about.author.email")}
                         >
                             <Mail className="h-5 w-5" />
                         </a>

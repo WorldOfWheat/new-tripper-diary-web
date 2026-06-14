@@ -36,13 +36,13 @@ export function Navbar() {
     const navLinks = [
         { href: "/", label: t("nav.home"), icon: Home },
         { href: "/diary", label: t("nav.diary"), icon: BookOpen },
-        { href: "/diary/wall", label: "Friends Wall", icon: UserCheck },
-        { href: "/diary/public", label: "Public Wall", icon: Globe },
+        { href: "/diary/wall", label: t("nav.friends_wall"), icon: UserCheck },
+        { href: "/diary/public", label: t("nav.public_wall"), icon: Globe },
         { href: "/friends", label: t("nav.friends"), icon: Users },
         { href: "/settings", label: t("nav.settings"), icon: Shield },
         { href: "/help", label: t("nav.help"), icon: HelpCircle },
         { href: "/about", label: t("nav.about"), icon: Info },
-        ...(isAdmin ? [{ href: "/admin", label: "Admin", icon: Shield }] : []),
+        ...(isAdmin ? [{ href: "/admin", label: t("nav.admin"), icon: Shield }] : []),
     ];
 
     const isActive = (href: string) => {
@@ -112,7 +112,7 @@ export function Navbar() {
                         <button
                             onClick={() => setMobileOpen(!mobileOpen)}
                             className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 md:hidden"
-                            aria-label={mobileOpen ? "Close menu" : "Open menu"}
+                            aria-label={mobileOpen ? t("nav.close_menu") : t("nav.open_menu")}
                             aria-expanded={mobileOpen}
                         >
                             {mobileOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}

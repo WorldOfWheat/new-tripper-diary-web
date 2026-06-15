@@ -890,13 +890,6 @@ export const api = {
     });
   },
 
-  /** Delete a user's master key (admin only) */
-  deleteUserMasterKey: async (userId: string): Promise<StatusOk> => {
-    return request(`/admin/users/${userId}/master-key`, {
-      method: 'DELETE',
-    });
-  },
-
   /** Delete a public entry (admin only) */
   deletePublicEntry: async (entryId: string): Promise<StatusOk> => {
     return request(`/admin/entries/${entryId}`, {

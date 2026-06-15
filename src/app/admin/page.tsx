@@ -36,7 +36,6 @@ export default function AdminPage() {
     const [error, setError] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [deleteUserConfirm, setDeleteUserConfirm] = useState<string | null>(null);
-    const [resetMkConfirm, setResetMkConfirm] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
 
     // Audit log state
@@ -164,21 +163,6 @@ export default function AdminPage() {
         } finally {
             setActionLoading(null);
             setDeleteUserConfirm(null);
-        }
-    };
-
-    const handleResetMasterKey = async () => {
-        if (!resetMkConfirm) return;
-        setActionLoading(resetMkConfirm);
-        setError(null);
-        try {
-            await api.deleteUserMasterKey(resetMkConfirm);
-            await loadUsers();
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to reset master key");
-        } finally {
-            setActionLoading(null);
-            setResetMkConfirm(null);
         }
     };
 
@@ -364,24 +348,14 @@ export default function AdminPage() {
                                                     {formatDate(user.created_at)}
                                                 </td>
                                                 <td className="px-4 py-3 text-right">
-                                                    <div className="flex items-center justify-end gap-1">
-                                                        <button
-                                                            onClick={() => setResetMkConfirm(user.user_id)}
-                                                            disabled={!user.has_master_key || actionLoading === user.user_id}
-                                                            className="p-2 rounded-lg text-zinc-400 hover:text-amber-500 transition-colors hover:bg-amber-50 dark:hover:bg-amber-900/20 disabled:opacity-30 disabled:cursor-not-allowed"
-                                                            title={t("admin.reset_master_key")}
-                                                        >
-                                                            <Key className="h-4 w-4" />
-                                                        </button>
-                                                        <button
-                                                            onClick={() => setDeleteUserConfirm(user.user_id)}
-                                                            disabled={actionLoading === user.user_id}
-                                                            className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
-                                                            title={t("admin.delete")}
-                                                        >
-                                                            <Trash2 className="h-4 w-4" />
-                                                        </button>
-                                                    </div>
+                                                    <button
+                                                        onClick={() => setDeleteUserConfirm(user.user_id)}
+                                                        disabled={actionLoading === user.user_id}
+                                                        className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
+                                                        title={t("admin.delete")}
+                                                    >
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </button>
                                                 </td>
                                             </tr>
                                         ))}
@@ -631,16 +605,6 @@ export default function AdminPage() {
                 message={t("admin.delete_user_message")}
                 confirmLabel={t("admin.delete_user_confirm")}
                 loading={actionLoading === deleteUserConfirm}
-            />
-
-            <ConfirmModal
-                open={!!resetMkConfirm}
-                onClose={() => setResetMkConfirm(null)}
-                onConfirm={handleResetMasterKey}
-                title={t("admin.reset_key_title")}
-                message={t("admin.reset_key_message")}
-                confirmLabel={t("admin.reset_key_confirm")}
-                loading={actionLoading === resetMkConfirm}
             />
         </div>
     );

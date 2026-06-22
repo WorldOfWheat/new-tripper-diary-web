@@ -150,14 +150,14 @@ export default function AdminPage() {
         setError(null);
         try {
             const data = await api.adminCleanupS3Orphans();
-            setS3CleanupResult(`Deleted ${data.deleted_count} objects (${data.failed_count} failed)`);
+            setS3CleanupResult(t("admin.s3.deleted", { deleted: data.deleted_count, failed: data.failed_count }));
             setS3Orphans([]);
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to cleanup S3 orphans");
         } finally {
             setS3CleanupLoading(false);
         }
-    }, []);
+    }, [t]);
 
     const loadUsers = useCallback(async () => {
         setLoading(true);
@@ -386,7 +386,7 @@ export default function AdminPage() {
                             }`}
                     >
                         <Database className="h-4 w-4" />
-                        S3 Orphans
+                        {t("admin.tab.s3")}
                     </button>
                 </div>
             </div>
@@ -495,10 +495,10 @@ export default function AdminPage() {
                                                     <button
                                                         onClick={() => handleViewLoginRecords(user)}
                                                         className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
-                                                        title="Login records"
+                                                        title={t("admin.logins")}
                                                     >
                                                         <LogIn className="h-3.5 w-3.5 inline mr-1" />
-                                                        Logins
+                                                        {t("admin.logins")}
                                                     </button>
                                                     <button
                                                         onClick={() => handleViewEntries(user)}
@@ -785,7 +785,7 @@ export default function AdminPage() {
                                     leftIcon={<Eye className="h-4 w-4" />}
                                     loading={s3OrphansLoading}
                                 >
-                                    Scan Orphans
+                                    {t("admin.s3.scan")}
                                 </Button>
                                 <Button
                                     variant="outline"
@@ -796,7 +796,7 @@ export default function AdminPage() {
                                     disabled={s3Orphans.length === 0}
                                     className="text-red-500 border-red-300 hover:bg-red-50 dark:hover:bg-red-900/20"
                                 >
-                                    Delete All ({s3Orphans.length})
+                                    {t("admin.s3.delete_all", { count: s3Orphans.length })}
                                 </Button>
                             </div>
                         </div>
@@ -813,20 +813,20 @@ export default function AdminPage() {
                         ) : s3Orphans.length === 0 ? (
                             <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                                 <Database className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
-                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">No orphaned S3 objects found.</p>
-                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">Click "Scan Orphans" to search for stale or unlinked objects.</p>
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.s3.empty")}</p>
+                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">{t("admin.s3.scan_hint")}</p>
                             </div>
                         ) : (
                             <div className="overflow-x-auto">
                                 <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
                                     <thead>
                                         <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
-                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Object ID</th>
-                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">User ID</th>
-                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Kind</th>
-                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Status</th>
-                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Size</th>
-                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Reason</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.object_id")}</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.user_id")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.kind")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.status")}</th>
+                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.size")}</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.reason")}</th>
                                         </tr>
                                     </thead>
                                     <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
@@ -853,7 +853,7 @@ export default function AdminPage() {
                                                         ? "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300"
                                                         : "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
                                                         }`}>
-                                                        {obj.reason === "presigned_expired" ? "Stale Presigned" : "Orphaned"}
+                                                        {obj.reason === "presigned_expired" ? t("admin.s3.reason_stale") : t("admin.s3.reason_orphaned")}
                                                     </span>
                                                 </td>
                                             </tr>
@@ -948,22 +948,22 @@ export default function AdminPage() {
                 <Modal
                     open={!!loginRecordsUser}
                     onClose={() => setLoginRecordsUser(null)}
-                    title={`Login Records - ${loginRecordsUser.display_name}`}
+                    title={`${t("admin.login_records_title")} - ${loginRecordsUser.display_name}`}
                 >
                     {loginRecordsLoading ? (
                         <div className="flex justify-center py-8">
                             <div className="h-8 w-8 rounded-full border-3 border-purple-500 border-t-transparent animate-spin" />
                         </div>
                     ) : loginRecords.length === 0 ? (
-                        <p className="text-zinc-500 dark:text-zinc-400 text-center py-8">No login records found.</p>
+                        <p className="text-zinc-500 dark:text-zinc-400 text-center py-8">{t("admin.login_records_empty")}</p>
                     ) : (
                         <div className="max-h-[50vh] overflow-y-auto">
                             <table className="w-full text-sm">
                                 <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
                                     <tr className="border-b border-zinc-200 dark:border-zinc-700">
-                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">Time</th>
-                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">IP</th>
-                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">Method</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.login_records.time")}</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.login_records.ip")}</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.login_records.method")}</th>
                                     </tr>
                                 </thead>
                                 <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">

@@ -270,10 +270,6 @@ export default function SettingsPage() {
         ? state.displayName
         : "User";
 
-    const userId = state.stage === "authenticated" || state.stage === "oauth_done"
-        ? state.userId
-        : "";
-
     if (state.stage === "loading") {
         return (
             <div className="flex min-h-screen items-center justify-center psychedelic-bg">
@@ -328,17 +324,11 @@ export default function SettingsPage() {
                     </div>
                     <div className="space-y-3">
                         <div className="flex justify-between items-center py-2 border-b border-white/10">
-                            <span className="text-white/60 text-sm">Display Name</span>
+                            <span className="text-white/60 text-sm">{t("settings.account.display_name")}</span>
                             <span className="text-white font-medium">{displayName}</span>
                         </div>
-                        <div className="flex justify-between items-center py-2 border-b border-white/10">
-                            <span className="text-white/60 text-sm">User ID</span>
-                            <span className="text-white/70 font-mono text-xs truncate max-w-[200px]" title={userId}>
-                                {userId}
-                            </span>
-                        </div>
                         <div className="flex justify-between items-center py-2">
-                            <span className="text-white/60 text-sm">Locale</span>
+                            <span className="text-white/60 text-sm">{t("settings.account.locale")}</span>
                             <span className="text-white font-medium">{locale === "zh-TW" ? "繁體中文" : "English"}</span>
                         </div>
                     </div>

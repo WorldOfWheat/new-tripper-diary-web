@@ -107,7 +107,7 @@ export function Navbar() {
                         <button
                             onClick={toggleTheme}
                             className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
-                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : ""}
+                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : "Toggle theme"}
                         >
                             {mounted ? (theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />) : <div className="h-5 w-5" />}
                         </button>

@@ -540,6 +540,18 @@ export const api = {
     return request('/auth/passkey/status');
   },
 
+  /** List registered passkeys for the current user */
+  passkeyListCredentials: async (): Promise<{ credentials: { credential_id: string; display_name: string; created_at: string }[] }> => {
+    return request('/auth/passkey/credentials');
+  },
+
+  /** Unlink/delete a passkey credential */
+  passkeyDeleteCredential: async (credentialId: string): Promise<{ status: string }> => {
+    return request(`/auth/passkey/credentials/${credentialId}`, {
+      method: 'DELETE',
+    });
+  },
+
   /** Begin passkey registration — returns creation options for the browser */
   passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: any }> => {
     return request('/auth/passkey/register/begin', {

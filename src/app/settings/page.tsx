@@ -10,7 +10,7 @@ import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/formatDate";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import type { CipherEnvelope } from "@/lib/crypto/types";
-import { Modal } from "@/components/ui/Modal";
+import { Modal, ConfirmModal } from "@/components/ui/Modal";
 
 interface LoginRecord {
     id: string;
@@ -98,7 +98,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 
     return (
         <>
-            <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+            <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                 <div className="flex items-center gap-3 mb-4">
                     <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
                         <KeyRound className="h-5 w-5 text-amber-300" />
@@ -192,6 +192,19 @@ export default function SettingsPage() {
     const [telegramLoading, setTelegramLoading] = useState(true);
     const [telegramGenerating, setTelegramGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string }[]>([]);
+    const [credentialsLoading, setCredentialsLoading] = useState(true);
+    const [unlinkCredentialId, setUnlinkCredentialId] = useState<string | null>(null);
+
+    // Fetch passkey credentials
+    useEffect(() => {
+        if (state.stage === "authenticated" || state.stage === "oauth_done") {
+            api.passkeyListCredentials()
+                .then((data) => setPasskeyCredentials(data.credentials))
+                .catch(() => { })
+                .finally(() => setCredentialsLoading(false));
+        }
+    }, [state.stage]);
 
     // Redirect to login if not authenticated
     useEffect(() => {
@@ -252,12 +265,28 @@ export default function SettingsPage() {
         try {
             await registerPasskey();
             setStatus({ type: "success", message: t("settings.passkey.register_success") });
+            // Refresh credentials list
+            const data = await api.passkeyListCredentials();
+            setPasskeyCredentials(data.credentials);
         } catch (err) {
             setStatus({ type: "error", message: t("settings.passkey.register_error") });
         } finally {
             setRegistering(false);
         }
     }, [registerPasskey, t]);
+
+    const handleUnlinkPasskey = useCallback(async () => {
+        if (!unlinkCredentialId) return;
+        try {
+            await api.passkeyDeleteCredential(unlinkCredentialId);
+            setPasskeyCredentials((prev) => prev.filter((c) => c.credential_id !== unlinkCredentialId));
+            setStatus({ type: "success", message: t("settings.passkey.unlink_success") });
+        } catch (err) {
+            setStatus({ type: "error", message: err instanceof Error ? err.message : t("settings.passkey.register_error") });
+        } finally {
+            setUnlinkCredentialId(null);
+        }
+    }, [unlinkCredentialId, t]);
 
     const methodLabel = (method: string): string => {
         const key = `settings.login_history.method_${method}`;
@@ -288,7 +317,7 @@ export default function SettingsPage() {
             <div className="relative mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
                 {/* Header */}
                 <div className="text-center mb-10">
-                    <div className="h-16 w-16 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center mx-auto mb-4">
+                    <div className="h-16 w-16 rounded-2xl bg-white/20 flex items-center justify-center mx-auto mb-4">
                         <Shield className="h-8 w-8 text-white" />
                     </div>
                     <h1 className="text-3xl font-bold text-white mb-2">{t("settings.title")}</h1>
@@ -312,7 +341,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Account Info Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
                             <User className="h-5 w-5 text-purple-300" />
@@ -335,7 +364,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Passkey Management Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-cyan-500/20 flex items-center justify-center">
                             <Fingerprint className="h-5 w-5 text-cyan-300" />
@@ -348,10 +377,36 @@ export default function SettingsPage() {
 
                     <div className="space-y-4">
                         <p className="text-white/60 text-sm leading-relaxed">
-                            Passkeys let you sign in quickly and securely using Face ID, Touch ID,
-                            or your device's screen lock — with no password needed. Each passkey
-                            is unique to your device and can't be phished.
+                            {t("settings.passkey.description")}
                         </p>
+
+                        {credentialsLoading ? (
+                            <div className="flex items-center justify-center py-4">
+                                <div className="h-5 w-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                            </div>
+                        ) : passkeyCredentials.length > 0 ? (
+                            <div className="space-y-2 mb-4">
+                                <h3 className="text-sm font-medium text-white/70">{t("settings.passkey.registered_passkeys")}</h3>
+                                {passkeyCredentials.map((cred) => (
+                                    <div key={cred.credential_id} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/10">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <Fingerprint className="h-4 w-4 text-cyan-400 flex-shrink-0" />
+                                            <div className="min-w-0">
+                                                <p className="text-sm text-white font-medium truncate">{cred.display_name}</p>
+                                                <p className="text-xs text-white/40">{t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}</p>
+                                            </div>
+                                        </div>
+                                        <button
+                                            onClick={() => setUnlinkCredentialId(cred.credential_id)}
+                                            className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors flex-shrink-0"
+                                            title={t("settings.passkey.unlink")}
+                                        >
+                                            <Trash2 className="h-4 w-4" />
+                                        </button>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
 
                         <Button
                             variant="secondary"
@@ -368,7 +423,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Telegram Notification Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-sky-500/20 flex items-center justify-center">
                             <MessageCircle className="h-5 w-5 text-sky-300" />
@@ -474,7 +529,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Login History Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
                             <History className="h-5 w-5 text-amber-300" />
@@ -520,6 +575,15 @@ export default function SettingsPage() {
                     )}
                 </div>
             </div>
+
+            <ConfirmModal
+                open={!!unlinkCredentialId}
+                onClose={() => setUnlinkCredentialId(null)}
+                onConfirm={handleUnlinkPasskey}
+                title={t("settings.passkey.unlink")}
+                message={t("settings.passkey.unlink_confirm")}
+                confirmLabel={t("settings.passkey.unlink")}
+            />
         </div>
     );
 }

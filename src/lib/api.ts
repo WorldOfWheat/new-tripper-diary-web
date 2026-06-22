@@ -914,9 +914,9 @@ export const api = {
     });
   },
 
-  /** Read audit log entries (admin only, read-only) */
-  getAuditLog: async (limit: number = 100): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
-    return request(`/admin/audit-log?limit=${limit}`);
+  /** Read audit log entries (admin only, read-only). Supports offset pagination, returns newest first. */
+  getAuditLog: async (limit: number = 100, offset: number = 0): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
+    return request(`/admin/audit-log?limit=${limit}&offset=${offset}`);
   },
 
   /** Get Telegram webhook status (admin only) */

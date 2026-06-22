@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -39,11 +39,14 @@ export default function AdminPage() {
     const [actionLoading, setActionLoading] = useState<string | null>(null);
 
     // Audit log state
+    const AUDIT_LOG_PAGE_SIZE = 50;
     const [activeTab, setActiveTab] = useState<Tab>("users");
     const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
     const [auditLoading, setAuditLoading] = useState(false);
+    const [auditLoadingMore, setAuditLoadingMore] = useState(false);
     const [auditTotal, setAuditTotal] = useState(0);
-    const [auditTruncated, setAuditTruncated] = useState(false);
+    const [auditOffset, setAuditOffset] = useState(0);
+    const [auditHasMore, setAuditHasMore] = useState(true);
 
     // Telegram webhook state
     const [webhookStatus, setWebhookStatus] = useState<{ configured: boolean; url: string | null; error: string | null } | null>(null);
@@ -125,12 +128,14 @@ export default function AdminPage() {
 
     const loadAuditLog = useCallback(async () => {
         setAuditLoading(true);
+        setAuditOffset(0);
+        setAuditHasMore(true);
         setError(null);
         try {
-            const res = await api.getAuditLog(200);
+            const res = await api.getAuditLog(AUDIT_LOG_PAGE_SIZE, 0);
             setAuditEntries(res.entries);
             setAuditTotal(res.total_lines);
-            setAuditTruncated(res.truncated);
+            setAuditHasMore(res.entries.length >= AUDIT_LOG_PAGE_SIZE);
         } catch (err) {
             const msg = err instanceof Error ? err.message : "";
             setError(msg || "Failed to load audit log");
@@ -138,6 +143,45 @@ export default function AdminPage() {
             setAuditLoading(false);
         }
     }, []);
+
+    const loadMoreAuditLog = useCallback(async () => {
+        if (auditLoadingMore || !auditHasMore) return;
+        setAuditLoadingMore(true);
+        const newOffset = auditOffset + AUDIT_LOG_PAGE_SIZE;
+        try {
+            const res = await api.getAuditLog(AUDIT_LOG_PAGE_SIZE, newOffset);
+            if (res.entries.length === 0) {
+                setAuditHasMore(false);
+            } else {
+                setAuditEntries((prev) => [...prev, ...res.entries]);
+                setAuditOffset(newOffset);
+                setAuditHasMore(res.entries.length >= AUDIT_LOG_PAGE_SIZE);
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "";
+            setError(msg || "Failed to load more audit log entries");
+        } finally {
+            setAuditLoadingMore(false);
+        }
+    }, [auditOffset, auditLoadingMore, auditHasMore]);
+
+    // IntersectionObserver for infinite scroll
+    const sentinelRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (activeTab !== "audit-log") return;
+        const el = sentinelRef.current;
+        if (!el) return;
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries[0].isIntersecting && auditHasMore && !auditLoadingMore && !auditLoading) {
+                    loadMoreAuditLog();
+                }
+            },
+            { rootMargin: "200px" }
+        );
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [activeTab, auditHasMore, auditLoadingMore, auditLoading, loadMoreAuditLog]);
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -419,8 +463,8 @@ export default function AdminPage() {
                                 <ScrollText className="h-5 w-5 text-zinc-500" />
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
                                     {t("admin.audit.total_entries", { count: auditTotal })}
-                                    {auditTruncated && (
-                                        <span className="ml-1 text-amber-500">{t("admin.audit.showing_last", { count: 200 })}</span>
+                                    {auditHasMore && auditEntries.length > 0 && (
+                                        <span className="ml-1 text-amber-500">{t("admin.audit.showing_last", { count: auditEntries.length })}</span>
                                     )}
                                 </p>
                             </div>
@@ -538,6 +582,15 @@ export default function AdminPage() {
                                             })}
                                         </tbody>
                                     </table>
+                                    {/* Infinite scroll sentinel */}
+                                    <div ref={sentinelRef} className="flex items-center justify-center py-4">
+                                        {auditLoadingMore && (
+                                            <div className="h-6 w-6 rounded-full border-2 border-purple-500 border-t-transparent animate-spin" />
+                                        )}
+                                        {!auditHasMore && auditEntries.length > 0 && (
+                                            <p className="text-xs text-zinc-400 dark:text-zinc-500">— {t("admin.audit.total_entries", { count: auditTotal })} —</p>
+                                        )}
+                                    </div>
                                 </div>
                             </div>
                         )}
@@ -678,10 +731,10 @@ export default function AdminPage() {
                                             </td>
                                             <td className="px-3 py-2 text-center">
                                                 <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${entry.visibility === "public"
-                                                        ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
-                                                        : entry.visibility === "friends"
-                                                            ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
-                                                            : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
+                                                    ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
+                                                    : entry.visibility === "friends"
+                                                        ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
+                                                        : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
                                                     }`}>
                                                     {t(`diary.visibility.${entry.visibility}` as any) || entry.visibility}
                                                 </span>

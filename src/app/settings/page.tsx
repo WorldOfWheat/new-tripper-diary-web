@@ -189,6 +189,8 @@ export default function SettingsPage() {
     const [telegramChatId, setTelegramChatId] = useState<string | null>(null);
     const [telegramCode, setTelegramCode] = useState<string | null>(null);
     const [telegramBotUsername, setTelegramBotUsername] = useState<string>("");
+    const [telegramExpiresAt, setTelegramExpiresAt] = useState<string | null>(null);
+    const [telegramCountdown, setTelegramCountdown] = useState<string>("");
     const [telegramLoading, setTelegramLoading] = useState(true);
     const [telegramGenerating, setTelegramGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
@@ -243,6 +245,7 @@ export default function SettingsPage() {
             const data = await api.requestTelegramLink();
             setTelegramCode(data.code);
             setTelegramBotUsername(data.bot_username);
+            setTelegramExpiresAt(data.expires_at);
             setCopied(false);
         } catch (err: any) {
             setStatus({ type: "error", message: err.message || "Failed to generate link code" });
@@ -258,6 +261,25 @@ export default function SettingsPage() {
             setTimeout(() => setCopied(false), 2000);
         }
     }, [telegramCode]);
+
+    // Countdown timer for Telegram verification code
+    useEffect(() => {
+        if (!telegramExpiresAt) return;
+        const expiresMs = new Date(telegramExpiresAt).getTime();
+        const interval = setInterval(() => {
+            const remaining = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
+            if (remaining <= 0) {
+                setTelegramCountdown("");
+                setTelegramExpiresAt(null);
+                clearInterval(interval);
+                return;
+            }
+            const mins = Math.floor(remaining / 60);
+            const secs = remaining % 60;
+            setTelegramCountdown(`${mins}:${String(secs).padStart(2, "0")}`);
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [telegramExpiresAt]);
 
     const handleRegisterPasskey = useCallback(async () => {
         setRegistering(true);
@@ -479,10 +501,10 @@ export default function SettingsPage() {
                             </p>
                             <div className="flex flex-col items-center gap-3 p-4 rounded-xl bg-white/5 border border-white/10">
                                 <p className="text-white/70 text-sm">
-                                    1. Open Telegram and search for <span className="text-cyan-300 font-mono">@{telegramBotUsername}</span>
+                                    {t("settings.telegram.step1", { botUsername: `@${telegramBotUsername}` })}
                                 </p>
                                 <p className="text-white/70 text-sm">
-                                    2. Send the following command to the bot:
+                                    {t("settings.telegram.step2")}
                                 </p>
                                 <div className="flex items-center gap-2 w-full">
                                     <code className="flex-1 p-3 rounded-lg bg-black/30 text-cyan-300 font-mono text-sm text-center border border-white/10 select-all">
@@ -500,7 +522,7 @@ export default function SettingsPage() {
                                 </div>
                             </div>
                             <p className="text-white/40 text-xs text-center">
-                                {t("settings.telegram.code_expires")}
+                                {telegramCountdown ? t("settings.telegram.code_expires", { time: telegramCountdown }) : t("settings.telegram.code_expired")}
                             </p>
                         </div>
                     ) : (

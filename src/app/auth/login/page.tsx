@@ -126,15 +126,10 @@ function LoginContent() {
                     <h2 className="text-xl font-semibold text-white text-center mb-2">{t("auth.login.title")}</h2>
                     <p className="text-white/60 text-center text-sm mb-8">{t("auth.login.subtitle")}</p>
 
-                    {oauthError && (
+                    {(oauthError || error) && (
                         <div className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm text-center" role="alert">
-                            {oauthError === "access_denied" ? t("auth.login.oauth_access_denied") : t("auth.login.oauth_failed")}
-                        </div>
-                    )}
-                    {error && (
-                        <div className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm text-center" role="alert">
-                            <p>{error.message}</p>
-                            {error.statusCode === 403 && (
+                            <p>{t("auth.login.error")}</p>
+                            {error?.statusCode === 403 && (
                                 <p className="text-xs text-red-300/70 mt-1">{t("auth.login.registration_disabled_hint")}</p>
                             )}
                         </div>

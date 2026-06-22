@@ -50,8 +50,8 @@ export default function MasterKeyPage() {
             } else {
                 await verifyMasterPassword(password);
             }
-        } catch (err) {
-            setError(err instanceof Error ? err.message : t("auth.master_key.error"));
+        } catch (_err) {
+            setError(t("auth.master_key.error_try_again"));
         } finally {
             setLoading(false);
         }

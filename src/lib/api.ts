@@ -890,6 +890,11 @@ export const api = {
     });
   },
 
+  /** List user's entries (admin only) */
+  adminListUserEntries: async (userId: string): Promise<{ entries: { entry_id: string; title: string; visibility: string; starred: boolean; occurred_on: string; created_at: string }[] }> => {
+    return request(`/admin/users/${userId}/entries`);
+  },
+
   /** Delete a public entry (admin only) */
   deletePublicEntry: async (entryId: string): Promise<StatusOk> => {
     return request(`/admin/entries/${entryId}`, {

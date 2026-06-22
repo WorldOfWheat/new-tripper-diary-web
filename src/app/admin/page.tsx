@@ -6,7 +6,7 @@ import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText,
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { ConfirmModal } from "@/components/ui/Modal";
+import { Modal, ConfirmModal } from "@/components/ui/Modal";
 import { api, getApiUrl } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/formatDate";
 
@@ -49,6 +49,11 @@ export default function AdminPage() {
     const [webhookStatus, setWebhookStatus] = useState<{ configured: boolean; url: string | null; error: string | null } | null>(null);
     const [webhookLoading, setWebhookLoading] = useState(false);
     const [webhookSetting, setWebhookSetting] = useState(false);
+    const [entriesUser, setEntriesUser] = useState<AdminUser | null>(null);
+    const [userEntries, setUserEntries] = useState<{ entry_id: string; title: string; visibility: string; starred: boolean; occurred_on: string; created_at: string }[]>([]);
+    const [entriesLoading, setEntriesLoading] = useState(false);
+    const [deleteEntryConfirm, setDeleteEntryConfirm] = useState<string | null>(null);
+    const [entriesStatus, setEntriesStatus] = useState<string | null>(null);
     const [webhookUrl, setWebhookUrl] = useState("");
 
     const defaultWebhookUrl = `${getApiUrl()}/api/v1/telegram/webhook`;
@@ -150,6 +155,38 @@ export default function AdminPage() {
             loadAuditLog();
         }
     }, [activeTab, isAdmin, loadAuditLog]);
+
+    const handleViewEntries = useCallback(async (user: AdminUser) => {
+        setEntriesUser(user);
+        setEntriesLoading(true);
+        setEntriesStatus(null);
+        setError(null);
+        try {
+            const data = await api.adminListUserEntries(user.user_id);
+            setUserEntries(data.entries);
+        } catch (err) {
+            setEntriesStatus("error");
+            setError(err instanceof Error ? err.message : "Failed to load entries");
+        } finally {
+            setEntriesLoading(false);
+        }
+    }, []);
+
+    const handleDeleteEntry = async () => {
+        if (!deleteEntryConfirm || !entriesUser) return;
+        setActionLoading("entry:" + deleteEntryConfirm);
+        setError(null);
+        try {
+            await api.deletePublicEntry(deleteEntryConfirm);
+            setUserEntries((prev) => prev.filter((e) => e.entry_id !== deleteEntryConfirm));
+            setEntriesStatus("success");
+            setDeleteEntryConfirm(null);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to delete entry");
+        } finally {
+            setActionLoading(null);
+        }
+    };
 
     const handleDeleteUser = async () => {
         if (!deleteUserConfirm) return;
@@ -347,7 +384,15 @@ export default function AdminPage() {
                                                 <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
                                                     {formatDate(user.created_at)}
                                                 </td>
-                                                <td className="px-4 py-3 text-right">
+                                                <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
+                                                    <button
+                                                        onClick={() => handleViewEntries(user)}
+                                                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
+                                                        title={t("admin.entries")}
+                                                    >
+                                                        <ScrollText className="h-3.5 w-3.5 inline mr-1" />
+                                                        {t("admin.entries")}
+                                                    </button>
                                                     <button
                                                         onClick={() => setDeleteUserConfirm(user.user_id)}
                                                         disabled={actionLoading === user.user_id}
@@ -596,6 +641,84 @@ export default function AdminPage() {
                     </div>
                 )}
             </div>
+
+            {/* ── Entries Modal ── */}
+            {entriesUser && (
+                <Modal
+                    open={!!entriesUser}
+                    onClose={() => { setEntriesUser(null); setEntriesStatus(null); }}
+                    title={`${entriesUser.display_name}${t("admin.entries_title")}`}
+                >
+                    {entriesLoading ? (
+                        <div className="flex justify-center py-8">
+                            <div className="h-8 w-8 rounded-full border-3 border-purple-500 border-t-transparent animate-spin" />
+                        </div>
+                    ) : entriesStatus === "success" ? (
+                        <div className="p-4 rounded-xl text-sm bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 text-green-700 dark:text-green-300 mb-4">
+                            {t("admin.entries_delete_success")}
+                        </div>
+                    ) : userEntries.length === 0 ? (
+                        <p className="text-zinc-500 dark:text-zinc-400 text-center py-8">{t("admin.entries_empty")}</p>
+                    ) : (
+                        <div className="max-h-[50vh] overflow-y-auto">
+                            <table className="w-full text-sm">
+                                <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
+                                    <tr className="border-b border-zinc-200 dark:border-zinc-700">
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.title")}</th>
+                                        <th className="text-center px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.visibility")}</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.date")}</th>
+                                        <th className="text-right px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.actions")}</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                    {userEntries.map((entry) => (
+                                        <tr key={entry.entry_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                            <td className="px-3 py-2 text-zinc-900 dark:text-zinc-100 truncate max-w-[200px]" title={entry.title}>
+                                                {entry.title || "—"}
+                                            </td>
+                                            <td className="px-3 py-2 text-center">
+                                                <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${entry.visibility === "public"
+                                                        ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
+                                                        : entry.visibility === "friends"
+                                                            ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
+                                                            : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
+                                                    }`}>
+                                                    {t(`diary.visibility.${entry.visibility}` as any) || entry.visibility}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+                                                {formatDate(entry.occurred_on)}
+                                            </td>
+                                            <td className="px-3 py-2 text-right">
+                                                {entry.visibility === "public" && (
+                                                    <button
+                                                        onClick={() => setDeleteEntryConfirm(entry.entry_id)}
+                                                        disabled={actionLoading === "entry:" + entry.entry_id}
+                                                        className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30 transition-colors"
+                                                        title={t("admin.entries.delete")}
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </Modal>
+            )}
+
+            <ConfirmModal
+                open={!!deleteEntryConfirm}
+                onClose={() => setDeleteEntryConfirm(null)}
+                onConfirm={handleDeleteEntry}
+                title={t("admin.entries.delete")}
+                message={t("admin.entries_delete_confirm")}
+                confirmLabel={t("admin.entries.delete")}
+                loading={actionLoading?.startsWith("entry:")}
+            />
 
             <ConfirmModal
                 open={!!deleteUserConfirm}

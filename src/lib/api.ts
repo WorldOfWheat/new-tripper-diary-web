@@ -939,6 +939,23 @@ export const api = {
     });
   },
 
+  /** List login records for a user (admin only) */
+  adminListLoginRecords: async (userId: string, limit: number = 50, offset: number = 0): Promise<{ login_records: { id: string; ip_address: string; auth_method: string; created_at: string }[] }> => {
+    return request(`/admin/users/${userId}/login-records?limit=${limit}&offset=${offset}`);
+  },
+
+  /** List orphaned S3 objects (admin only, dry-run) */
+  adminListS3Orphans: async (): Promise<{ total_candidates: number; orphaned: { object_id: string; user_id: string; kind: string; status: string; byte_size: number; created_at: string; reason: string }[]; errors: string[] }> => {
+    return request('/admin/s3-orphans');
+  },
+
+  /** Delete orphaned S3 objects (admin only) */
+  adminCleanupS3Orphans: async (): Promise<{ total_candidates: number; deleted_count: number; failed_count: number; orphaned: { object_id: string; user_id: string; kind: string; status: string; byte_size: number; created_at: string; reason: string }[]; errors: string[] }> => {
+    return request('/admin/s3-orphans/cleanup', {
+      method: 'POST',
+    });
+  },
+
   // ── Friend Secrets ─────────────────────────────────────────────────────
 
   /** List all wrapped shared secrets for the current user */

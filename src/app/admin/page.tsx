@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash } from "lucide-react";
+import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash, Database, Eye, LogIn } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -24,7 +24,7 @@ interface AuditLogEntry {
     line: string;
 }
 
-type Tab = "users" | "telegram" | "audit-log";
+type Tab = "users" | "telegram" | "audit-log" | "s3-cleanup";
 
 export default function AdminPage() {
     const { t } = useTranslation();
@@ -58,6 +58,17 @@ export default function AdminPage() {
     const [deleteEntryConfirm, setDeleteEntryConfirm] = useState<string | null>(null);
     const [entriesStatus, setEntriesStatus] = useState<string | null>(null);
     const [webhookUrl, setWebhookUrl] = useState("");
+
+    // Login records state
+    const [loginRecordsUser, setLoginRecordsUser] = useState<AdminUser | null>(null);
+    const [loginRecords, setLoginRecords] = useState<{ id: string; ip_address: string; auth_method: string; created_at: string }[]>([]);
+    const [loginRecordsLoading, setLoginRecordsLoading] = useState(false);
+
+    // S3 cleanup state
+    const [s3Orphans, setS3Orphans] = useState<{ object_id: string; user_id: string; kind: string; status: string; byte_size: number; created_at: string; reason: string }[]>([]);
+    const [s3OrphansLoading, setS3OrphansLoading] = useState(false);
+    const [s3CleanupLoading, setS3CleanupLoading] = useState(false);
+    const [s3CleanupResult, setS3CleanupResult] = useState<string | null>(null);
 
     const defaultWebhookUrl = `${getApiUrl()}/api/v1/telegram/webhook`;
 
@@ -105,6 +116,48 @@ export default function AdminPage() {
             setWebhookSetting(false);
         }
     }, [loadWebhookStatus]);
+
+    const handleViewLoginRecords = useCallback(async (user: AdminUser) => {
+        setLoginRecordsUser(user);
+        setLoginRecordsLoading(true);
+        setError(null);
+        try {
+            const data = await api.adminListLoginRecords(user.user_id);
+            setLoginRecords(data.login_records);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to load login records");
+        } finally {
+            setLoginRecordsLoading(false);
+        }
+    }, []);
+
+    const handleLoadS3Orphans = useCallback(async () => {
+        setS3OrphansLoading(true);
+        setError(null);
+        setS3CleanupResult(null);
+        try {
+            const data = await api.adminListS3Orphans();
+            setS3Orphans(data.orphaned);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to load S3 orphans");
+        } finally {
+            setS3OrphansLoading(false);
+        }
+    }, []);
+
+    const handleCleanupS3Orphans = useCallback(async () => {
+        setS3CleanupLoading(true);
+        setError(null);
+        try {
+            const data = await api.adminCleanupS3Orphans();
+            setS3CleanupResult(`Deleted ${data.deleted_count} objects (${data.failed_count} failed)`);
+            setS3Orphans([]);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to cleanup S3 orphans");
+        } finally {
+            setS3CleanupLoading(false);
+        }
+    }, []);
 
     const loadUsers = useCallback(async () => {
         setLoading(true);
@@ -325,6 +378,16 @@ export default function AdminPage() {
                         <MessageCircle className="h-4 w-4" />
                         {t("admin.tab.telegram")}
                     </button>
+                    <button
+                        onClick={() => setActiveTab("s3-cleanup")}
+                        className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "s3-cleanup"
+                            ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
+                            }`}
+                    >
+                        <Database className="h-4 w-4" />
+                        S3 Orphans
+                    </button>
                 </div>
             </div>
 
@@ -429,6 +492,14 @@ export default function AdminPage() {
                                                     {formatDate(user.created_at)}
                                                 </td>
                                                 <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
+                                                    <button
+                                                        onClick={() => handleViewLoginRecords(user)}
+                                                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+                                                        title="Login records"
+                                                    >
+                                                        <LogIn className="h-3.5 w-3.5 inline mr-1" />
+                                                        Logins
+                                                    </button>
                                                     <button
                                                         onClick={() => handleViewEntries(user)}
                                                         className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
@@ -693,6 +764,106 @@ export default function AdminPage() {
                         )}
                     </div>
                 )}
+
+                {/* ── S3 Cleanup Tab ── */}
+                {activeTab === "s3-cleanup" && (
+                    <div>
+                        <div className="flex items-center justify-between mb-4">
+                            <div className="flex items-center gap-2">
+                                <Database className="h-5 w-5 text-zinc-500" />
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                                    {s3CleanupResult && (
+                                        <span className="text-green-600 dark:text-green-400 font-medium">{s3CleanupResult}</span>
+                                    )}
+                                </p>
+                            </div>
+                            <div className="flex gap-2">
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={handleLoadS3Orphans}
+                                    leftIcon={<Eye className="h-4 w-4" />}
+                                    loading={s3OrphansLoading}
+                                >
+                                    Scan Orphans
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={handleCleanupS3Orphans}
+                                    leftIcon={<Trash className="h-4 w-4" />}
+                                    loading={s3CleanupLoading}
+                                    disabled={s3Orphans.length === 0}
+                                    className="text-red-500 border-red-300 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                >
+                                    Delete All ({s3Orphans.length})
+                                </Button>
+                            </div>
+                        </div>
+
+                        {s3OrphansLoading ? (
+                            <div className="flex justify-center py-12">
+                                <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                            </div>
+                        ) : s3CleanupResult ? (
+                            <div className="p-6 rounded-xl bg-green-50 dark:bg-green-900/10 border border-green-200 dark:border-green-800 text-center">
+                                <Database className="h-12 w-12 text-green-500 mx-auto mb-3" />
+                                <p className="text-green-700 dark:text-green-300 font-medium">{s3CleanupResult}</p>
+                            </div>
+                        ) : s3Orphans.length === 0 ? (
+                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                                <Database className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">No orphaned S3 objects found.</p>
+                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">Click "Scan Orphans" to search for stale or unlinked objects.</p>
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
+                                    <thead>
+                                        <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Object ID</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">User ID</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Kind</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Status</th>
+                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Size</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">Reason</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                        {s3Orphans.map((obj) => (
+                                            <tr key={obj.object_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                                <td className="px-4 py-3 text-xs font-mono text-zinc-600 dark:text-zinc-400" title={obj.object_id}>
+                                                    {obj.object_id.slice(0, 8)}…
+                                                </td>
+                                                <td className="px-4 py-3 text-xs font-mono text-zinc-500" title={obj.user_id}>
+                                                    {obj.user_id.slice(0, 8)}…
+                                                </td>
+                                                <td className="px-4 py-3 text-center text-sm text-zinc-600 dark:text-zinc-400">{obj.kind}</td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${obj.status === "presigned"
+                                                        ? "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300"
+                                                        : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
+                                                        }`}>
+                                                        {obj.status}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3 text-right text-sm text-zinc-500">{(obj.byte_size / 1024).toFixed(1)} KB</td>
+                                                <td className="px-4 py-3">
+                                                    <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${obj.reason === "presigned_expired"
+                                                        ? "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300"
+                                                        : "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
+                                                        }`}>
+                                                        {obj.reason === "presigned_expired" ? "Stale Presigned" : "Orphaned"}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
 
             {/* ── Entries Modal ── */}
@@ -772,6 +943,47 @@ export default function AdminPage() {
                 confirmLabel={t("admin.entries.delete")}
                 loading={actionLoading?.startsWith("entry:")}
             />
+
+            {loginRecordsUser && (
+                <Modal
+                    open={!!loginRecordsUser}
+                    onClose={() => setLoginRecordsUser(null)}
+                    title={`Login Records - ${loginRecordsUser.display_name}`}
+                >
+                    {loginRecordsLoading ? (
+                        <div className="flex justify-center py-8">
+                            <div className="h-8 w-8 rounded-full border-3 border-purple-500 border-t-transparent animate-spin" />
+                        </div>
+                    ) : loginRecords.length === 0 ? (
+                        <p className="text-zinc-500 dark:text-zinc-400 text-center py-8">No login records found.</p>
+                    ) : (
+                        <div className="max-h-[50vh] overflow-y-auto">
+                            <table className="w-full text-sm">
+                                <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
+                                    <tr className="border-b border-zinc-200 dark:border-zinc-700">
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">Time</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">IP</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">Method</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                    {loginRecords.map((r) => (
+                                        <tr key={r.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                            <td className="px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 font-mono whitespace-nowrap">
+                                                {formatDateTime(r.created_at)}
+                                            </td>
+                                            <td className="px-3 py-2 text-xs font-mono text-zinc-700 dark:text-zinc-300">{r.ip_address}</td>
+                                            <td className="px-3 py-2">
+                                                {t(`settings.login_history.method_${r.auth_method}` as any) || r.auth_method}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </Modal>
+            )}
 
             <ConfirmModal
                 open={!!deleteUserConfirm}

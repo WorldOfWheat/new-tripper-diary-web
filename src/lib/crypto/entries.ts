@@ -1,5 +1,5 @@
 import sodium from 'libsodium-wrappers-sumo';
-import { CipherEnvelope } from './types';
+import type { CipherEnvelope } from './types';
 import { fromBase64, ready, toBase64 } from './utils';
 
 /**
@@ -15,9 +15,9 @@ export const generateEntryKey = async (): Promise<Uint8Array> => {
  */
 export const wrapEntryKey = async (masterKey: Uint8Array, entryKey: Uint8Array): Promise<CipherEnvelope> => {
   await ready();
-  
+
   const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-  
+
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
     entryKey,
     null,
@@ -39,14 +39,14 @@ export const wrapEntryKey = async (masterKey: Uint8Array, entryKey: Uint8Array):
  */
 export const unwrapEntryKey = async (masterKey: Uint8Array, envelope: CipherEnvelope): Promise<Uint8Array> => {
   await ready();
-  
+
   if (envelope.alg !== 'XChaCha20-Poly1305') {
     throw new Error(`Unsupported algorithm: ${envelope.alg}`);
   }
-  
+
   const ciphertext = fromBase64(envelope.ciphertext_b64);
   const nonce = fromBase64(envelope.nonce_b64);
-  
+
   try {
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
@@ -65,9 +65,9 @@ export const unwrapEntryKey = async (masterKey: Uint8Array, envelope: CipherEnve
  */
 export const encryptEntryPayload = async (entryKey: Uint8Array, payload: Uint8Array): Promise<CipherEnvelope> => {
   await ready();
-  
+
   const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
-  
+
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
     payload,
     null,
@@ -89,14 +89,14 @@ export const encryptEntryPayload = async (entryKey: Uint8Array, payload: Uint8Ar
  */
 export const decryptEntryPayload = async (entryKey: Uint8Array, envelope: CipherEnvelope): Promise<Uint8Array> => {
   await ready();
-  
+
   if (envelope.alg !== 'XChaCha20-Poly1305') {
     throw new Error(`Unsupported algorithm: ${envelope.alg}`);
   }
-  
+
   const ciphertext = fromBase64(envelope.ciphertext_b64);
   const nonce = fromBase64(envelope.nonce_b64);
-  
+
   try {
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,

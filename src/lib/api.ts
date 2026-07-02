@@ -1,4 +1,4 @@
-import { CipherEnvelope } from './crypto/types';
+import type { CipherEnvelope } from './crypto/types';
 import { secureStorage } from '@/lib/storage';
 
 /**
@@ -652,6 +652,38 @@ export const api = {
   setCryptoIdentity: async (payload: CryptoIdentityUpsertRequest): Promise<StatusOk> => {
     return request('/me/crypto-identity', {
       method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Atomic re-key: change master key + re-wrap all encrypted data in a single transaction */
+  reKey: async (payload: {
+    old_challenge_id: string;
+    old_proof_b64: string;
+    new_verifier: {
+      verifier_version: number;
+      kdf_params: { name: 'argon2id'; m: number; t: number; p: number };
+      salt_b64: string;
+      verifier_b64: string;
+    };
+    new_private_keys_wrapped_by_master: CipherEnvelope;
+    entries?: {
+      entry_id: string;
+      entry_key_ciphertext: string;
+      entry_key_alg: string;
+      entry_key_nonce: string;
+      entry_key_version: number;
+    }[];
+    friend_secrets?: {
+      friend_user_id: string;
+      ciphertext_b64: string;
+      alg: string;
+      nonce_b64: string;
+      version: number;
+    }[];
+  }): Promise<StatusOk> => {
+    return request('/me/re-key', {
+      method: 'POST',
       body: JSON.stringify(payload),
     });
   },

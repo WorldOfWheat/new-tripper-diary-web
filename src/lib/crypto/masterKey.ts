@@ -1,5 +1,6 @@
 import sodium from 'libsodium-wrappers-sumo';
 import { fromBase64, fromString, ready, toBase64 } from './utils';
+import type { CipherEnvelope } from './types';
 
 export interface KdfParams {
   salt_b64: string;
@@ -24,7 +25,7 @@ export const deriveMasterKey = async (
 
   const opslimit = params.opslimit || sodium.crypto_pwhash_OPSLIMIT_INTERACTIVE;
   const memlimit = params.memlimit || sodium.crypto_pwhash_MEMLIMIT_INTERACTIVE;
-  
+
   let salt: Uint8Array;
   if (params.salt_b64) {
     salt = fromBase64(params.salt_b64);
@@ -58,11 +59,11 @@ export const deriveMasterKey = async (
 export const setupMasterKey = async (password: string): Promise<MasterKeySetup> => {
   await ready();
   const { masterKey, kdfParams } = await deriveMasterKey(password);
-  
+
   // Use master key as seed to generate a deterministic signing key pair
   // This signing key is ONLY used for Master Key Challenge/Verify, not for Identity.
   const authKeyPair = sodium.crypto_sign_seed_keypair(masterKey);
-  
+
   return {
     masterKey,
     kdfParams,

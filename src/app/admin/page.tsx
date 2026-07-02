@@ -17,6 +17,7 @@ interface AdminUser {
     avatar_url: string | null;
     has_master_key: boolean;
     entry_count: number;
+    passkey_count: number;
     created_at: string;
 }
 
@@ -58,6 +59,9 @@ export default function AdminPage() {
     const [deleteEntryConfirm, setDeleteEntryConfirm] = useState<string | null>(null);
     const [entriesStatus, setEntriesStatus] = useState<string | null>(null);
     const [webhookUrl, setWebhookUrl] = useState("");
+
+    // Stats for passkey warning
+    const noPasskeyUsers = users.filter((u) => u.passkey_count === 0);
 
     // Login records state
     const [loginRecordsUser, setLoginRecordsUser] = useState<AdminUser | null>(null);
@@ -419,7 +423,7 @@ export default function AdminPage() {
                         </div>
 
                         {/* Stats */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-8">
                             <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
                                 <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">{users.length}</p>
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.total_users")}</p>
@@ -432,7 +436,18 @@ export default function AdminPage() {
                                 <p className="text-3xl font-bold text-purple-600">{users.reduce((sum, u) => sum + u.entry_count, 0)}</p>
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.total_entries")}</p>
                             </div>
+                            <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
+                                <p className="text-3xl font-bold text-amber-600">{noPasskeyUsers.length}</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.no_passkey")}</p>
+                            </div>
                         </div>
+
+                        {/* Passkey warning banner */}
+                        {noPasskeyUsers.length > 0 && (
+                            <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
+                                ⚠️ {t("admin.passkey_warning", { count: noPasskeyUsers.length })}
+                            </div>
+                        )}
 
                         {/* Users table */}
                         {loading ? (
@@ -452,6 +467,7 @@ export default function AdminPage() {
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.name")}</th>
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.email")}</th>
                                             <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.master_key")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.passkeys")}</th>
                                             <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.entries")}</th>
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.created")}</th>
                                             <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.actions")}</th>
@@ -482,6 +498,17 @@ export default function AdminPage() {
                                                     ) : (
                                                         <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-100 dark:bg-zinc-800 text-zinc-500">
                                                             {t("admin.no")}
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {user.passkey_count > 0 ? (
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300">
+                                                            {user.passkey_count}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300" title={t("admin.passkey_missing")}>
+                                                            0
                                                         </span>
                                                     )}
                                                 </td>

@@ -54,32 +54,83 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             const oldProofB64 = await signChallenge(masterKey, challengeB64);
             const newSetup = await setupMasterKey(newPassword);
 
-            let newPrivateKeysWrapped: CipherEnvelope | undefined;
-            try {
-                const identity = await api.getCryptoIdentity();
-                if (identity) {
-                    const sodium = (await import("libsodium-wrappers-sumo")).default;
-                    await sodium.ready;
-                    const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
-                    const unwrappedPk = await unwrapEntryKey(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
-                    newPrivateKeysWrapped = await wrapEntryKey(newSetup.masterKey, unwrappedPk);
-                }
-            } catch {
-                // No crypto identity exists; that's fine
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+            const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
+
+            const identity = await api.getCryptoIdentity();
+
+            // Re-wrap private keys
+            const unwrappedPk = await unwrapEntryKey(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+            const newPrivateKeysWrapped = await wrapEntryKey(newSetup.masterKey, unwrappedPk);
+
+            // Fetch all entries (with cursor pagination) and friend secrets
+            const [friendSecretsRes] = await Promise.all([
+                api.getFriendSecrets(),
+            ]);
+
+            // Paginate through all entries to handle any number of diaries
+            const allEntries: any[] = [];
+            let cursor: string | undefined;
+            while (true) {
+                const page = await api.getEntries({ limit: 200, cursor });
+                allEntries.push(...(page.entries || []));
+                if (!page.next_cursor) break;
+                cursor = page.next_cursor;
             }
 
-            await api.changeMasterKey({
+            // Re-wrap all entry keys with new master key
+            const rewrappedEntries = await Promise.all(
+                allEntries.map(async (entry: any) => {
+                    // Get entry detail to get the wrapped entry key
+                    const entryDetail = await api.getEntry(entry.entry_id);
+                    if (!entryDetail.entry_key_wrapped_by_master) return null;
+                    // Unwrap with old master key, re-wrap with new master key
+                    const entryKey = await unwrapEntryKey(masterKey, entryDetail.entry_key_wrapped_by_master);
+                    const reWrapped = await wrapEntryKey(newSetup.masterKey, entryKey);
+                    return {
+                        entry_id: entry.entry_id,
+                        entry_key_ciphertext: reWrapped.ciphertext_b64,
+                        entry_key_alg: reWrapped.alg,
+                        entry_key_nonce: reWrapped.nonce_b64,
+                        entry_key_version: reWrapped.version,
+                    };
+                })
+            );
+
+            // Re-wrap all friend secrets
+            const rewrappedFriendSecrets = await Promise.all(
+                (friendSecretsRes.secrets || []).map(async (fs: any) => {
+                    const unwrapped = await unwrapEntryKey(masterKey, {
+                        ciphertext_b64: fs.wrapped_secret.ciphertext_b64,
+                        alg: fs.wrapped_secret.alg,
+                        nonce_b64: fs.wrapped_secret.nonce_b64,
+                        version: fs.wrapped_secret.version,
+                    });
+                    const reWrapped = await wrapEntryKey(newSetup.masterKey, unwrapped);
+                    return {
+                        friend_user_id: fs.friend_user_id,
+                        ciphertext_b64: reWrapped.ciphertext_b64,
+                        alg: reWrapped.alg,
+                        nonce_b64: reWrapped.nonce_b64,
+                        version: reWrapped.version,
+                    };
+                })
+            );
+
+            // Single atomic re-key call
+            await api.reKey({
                 old_challenge_id: challengeId,
                 old_proof_b64: oldProofB64,
                 new_verifier: {
                     verifier_version: 1,
-                    kdf_params: { name: "argon2id", m: newSetup.kdfParams.opslimit, t: 1, p: 1 },
+                    kdf_params: { name: "argon2id", m: newSetup.kdfParams.memlimit, t: newSetup.kdfParams.opslimit, p: 1 },
                     salt_b64: newSetup.kdfParams.salt_b64,
                     verifier_b64: newSetup.verifier_b64,
                 },
-                new_private_keys_wrapped_by_master: newPrivateKeysWrapped || {
-                    ciphertext_b64: "", alg: "XChaCha20-Poly1305", nonce_b64: "", version: 1,
-                },
+                new_private_keys_wrapped_by_master: newPrivateKeysWrapped,
+                entries: rewrappedEntries.filter(Boolean) as any[],
+                friend_secrets: rewrappedFriendSecrets,
             });
 
             onStatus({ type: "success", message: t("settings.master_key.success") });

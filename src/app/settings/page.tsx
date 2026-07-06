@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff, Trash2 } from "lucide-react";
+import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff, Trash2, Pencil } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -16,6 +16,7 @@ interface LoginRecord {
     id: string;
     ip_address: string;
     auth_method: string;
+    success?: boolean;
     created_at: string;
 }
 
@@ -248,6 +249,9 @@ export default function SettingsPage() {
     const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string }[]>([]);
     const [credentialsLoading, setCredentialsLoading] = useState(true);
     const [unlinkCredentialId, setUnlinkCredentialId] = useState<string | null>(null);
+    const [renameCredential, setRenameCredential] = useState<{ credential_id: string; display_name: string } | null>(null);
+    const [renameValue, setRenameValue] = useState("");
+    const [renaming, setRenaming] = useState(false);
 
     // Fetch passkey credentials
     useEffect(() => {
@@ -361,6 +365,28 @@ export default function SettingsPage() {
         }
     }, [unlinkCredentialId, t]);
 
+    const handleRenamePasskey = useCallback(async () => {
+        if (!renameCredential) return;
+        if (!renameValue.trim()) return;
+        setRenaming(true);
+        try {
+            const result = await api.passkeyRenameCredential(renameCredential.credential_id, renameValue.trim());
+            setPasskeyCredentials((prev) =>
+                prev.map((c) =>
+                    c.credential_id === renameCredential.credential_id
+                        ? { ...c, display_name: result.display_name }
+                        : c
+                )
+            );
+            setStatus({ type: "success", message: t("settings.passkey.rename_success") });
+            setRenameCredential(null);
+        } catch (err) {
+            setStatus({ type: "error", message: err instanceof Error ? err.message : t("settings.passkey.rename_error") });
+        } finally {
+            setRenaming(false);
+        }
+    }, [renameCredential, renameValue, t]);
+
     const methodLabel = (method: string): string => {
         const key = `settings.login_history.method_${method}`;
         const label = t(key);
@@ -469,13 +495,22 @@ export default function SettingsPage() {
                                                 <p className="text-xs text-white/40">{t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}</p>
                                             </div>
                                         </div>
-                                        <button
-                                            onClick={() => setUnlinkCredentialId(cred.credential_id)}
-                                            className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors flex-shrink-0"
-                                            title={t("settings.passkey.unlink")}
-                                        >
-                                            <Trash2 className="h-4 w-4" />
-                                        </button>
+                                        <div className="flex items-center gap-1 flex-shrink-0">
+                                            <button
+                                                onClick={() => { setRenameCredential({ credential_id: cred.credential_id, display_name: cred.display_name }); setRenameValue(cred.display_name); }}
+                                                className="p-2 rounded-lg text-zinc-400 hover:text-cyan-400 hover:bg-cyan-500/10 transition-colors"
+                                                title={t("settings.passkey.rename")}
+                                            >
+                                                <Pencil className="h-4 w-4" />
+                                            </button>
+                                            <button
+                                                onClick={() => setUnlinkCredentialId(cred.credential_id)}
+                                                className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                                title={t("settings.passkey.unlink")}
+                                            >
+                                                <Trash2 className="h-4 w-4" />
+                                            </button>
+                                        </div>
                                     </div>
                                 ))}
                             </div>
@@ -626,22 +661,38 @@ export default function SettingsPage() {
                                     <tr className="border-b border-white/10">
                                         <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.time")}</th>
                                         <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.method")}</th>
+                                        <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.result")}</th>
                                         <th className="text-left py-2 text-white/50 font-medium">{t("settings.login_history.ip")}</th>
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {loginRecords.map((record) => (
-                                        <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                                            <td className="py-3 pr-4 text-white/80 whitespace-nowrap">{formatDateTime(record.created_at)}</td>
-                                            <td className="py-3 pr-4 text-white/80">
-                                                <span className="inline-flex items-center gap-1.5">
-                                                    <Globe className="h-3.5 w-3.5 text-amber-400/70" />
-                                                    {methodLabel(record.auth_method)}
-                                                </span>
-                                            </td>
-                                            <td className="py-3 text-white/60 font-mono text-xs">{record.ip_address}</td>
-                                        </tr>
-                                    ))}
+                                    {loginRecords.map((record) => {
+                                        const isSuccess = (record as any).success !== false;
+                                        return (
+                                            <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
+                                                <td className="py-3 pr-4 text-white/80 whitespace-nowrap">{formatDateTime(record.created_at)}</td>
+                                                <td className="py-3 pr-4 text-white/80">
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        <Globe className="h-3.5 w-3.5 text-amber-400/70" />
+                                                        {methodLabel(record.auth_method)}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 pr-4">
+                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${isSuccess
+                                                        ? "bg-green-500/15 text-green-300 border border-green-400/20"
+                                                        : "bg-red-500/15 text-red-300 border border-red-400/20"
+                                                        }`}>
+                                                        {isSuccess
+                                                            ? <CheckCircle className="h-3 w-3" />
+                                                            : <AlertCircle className="h-3 w-3" />
+                                                        }
+                                                        {isSuccess ? t("settings.login_history.success") : t("settings.login_history.failed")}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 text-white/60 font-mono text-xs">{record.ip_address}</td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
@@ -657,6 +708,37 @@ export default function SettingsPage() {
                 message={t("settings.passkey.unlink_confirm")}
                 confirmLabel={t("settings.passkey.unlink")}
             />
+
+            {renameCredential && (
+                <Modal
+                    open={!!renameCredential}
+                    onClose={() => { if (!renaming) { setRenameCredential(null); } }}
+                    title={t("settings.passkey.rename")}
+                    footer={
+                        <div className="flex justify-end gap-2">
+                            <Button variant="ghost" onClick={() => setRenameCredential(null)} disabled={renaming}>
+                                {t("common.cancel")}
+                            </Button>
+                            <Button variant="primary" onClick={handleRenamePasskey} loading={renaming}
+                                disabled={renaming || !renameValue.trim()}>
+                                {renaming ? t("common.loading") : t("settings.passkey.rename")}
+                            </Button>
+                        </div>
+                    }
+                >
+                    <div>
+                        <label className="block text-sm text-white/60 mb-1">{t("settings.passkey.rename_label")}</label>
+                        <input
+                            type="text"
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                            placeholder={renameCredential.display_name}
+                            autoFocus
+                        />
+                    </div>
+                </Modal>
+            )}
         </div>
     );
 }

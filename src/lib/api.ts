@@ -545,6 +545,14 @@ export const api = {
     return request('/auth/passkey/credentials');
   },
 
+  /** Rename a passkey credential */
+  passkeyRenameCredential: async (credentialId: string, displayName: string): Promise<{ credential_id: string; display_name: string; created_at: string }> => {
+    return request(`/auth/passkey/credentials/${credentialId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  },
+
   /** Unlink/delete a passkey credential */
   passkeyDeleteCredential: async (credentialId: string): Promise<{ status: string }> => {
     return request(`/auth/passkey/credentials/${credentialId}`, {
@@ -591,7 +599,7 @@ export const api = {
   },
 
   /** Get login history */
-  getLoginHistory: async (): Promise<{ records: { id: string; ip_address: string; auth_method: string; created_at: string }[] }> => {
+  getLoginHistory: async (): Promise<{ records: { id: string; ip_address: string; auth_method: string; success: boolean; created_at: string }[] }> => {
     return request('/me/login-history');
   },
 

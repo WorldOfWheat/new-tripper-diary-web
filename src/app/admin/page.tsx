@@ -859,11 +859,11 @@ export default function AdminPage() {
                                     <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
                                         {s3Orphans.map((obj) => (
                                             <tr key={obj.object_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
-                                                <td className="px-4 py-3 text-xs font-mono text-zinc-600 dark:text-zinc-400" title={obj.object_id}>
-                                                    {obj.object_id.slice(0, 8)}…
+                                                <td className="px-4 py-3 text-xs font-mono text-zinc-600 dark:text-zinc-400" title={obj.object_id || "—"}>
+                                                    {obj.object_id ? obj.object_id.toString().slice(0, 8) + "…" : "—"}
                                                 </td>
-                                                <td className="px-4 py-3 text-xs font-mono text-zinc-500" title={obj.user_id}>
-                                                    {obj.user_id.slice(0, 8)}…
+                                                <td className="px-4 py-3 text-xs font-mono text-zinc-500" title={obj.user_id || "—"}>
+                                                    {obj.user_id ? obj.user_id.toString().slice(0, 8) + "…" : "—"}
                                                 </td>
                                                 <td className="px-4 py-3 text-center text-sm text-zinc-600 dark:text-zinc-400">{obj.kind}</td>
                                                 <td className="px-4 py-3 text-center">

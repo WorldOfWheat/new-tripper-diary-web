@@ -46,6 +46,25 @@ function redirectToLogin() {
   }
 }
 
+/**
+ * Extracts a human-readable message from a FastAPI validation error payload.
+ *
+ * FastAPI's default 422 body is `{ detail: [ { msg, loc, type }, ... ] }`.
+ * Pydantic prefixes custom `ValueError` messages with "Value error, " which we
+ * strip so the message can be shown to the user as-is.
+ */
+function extractValidationMessage(detail: unknown): string | null {
+  if (!Array.isArray(detail)) return null;
+  const messages = detail
+    .map((item) => {
+      const msg = typeof item?.msg === "string" ? item.msg : "";
+      return msg.replace(/^(Value error|Assertion failed),\s*/, "").trim();
+    })
+    .filter((msg) => msg.length > 0);
+  const unique = Array.from(new Set(messages));
+  return unique.length > 0 ? unique.join("; ") : null;
+}
+
 // Safe request wrapper that checks for offline states
 async function request(path: string, options: RequestInit = {}): Promise<any> {
   const headers = new Headers(options.headers || {});
@@ -69,7 +88,11 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
       const errBody = await response.json().catch(() => ({}));
       // FastAPI wraps errors in detail: { detail: { error: { code, message } } }
       const detail = errBody?.detail || errBody;
-      const errorMsg = detail?.error?.message || detail?.message || `API error: ${response.status}`;
+      const errorMsg =
+        detail?.error?.message ||
+        detail?.message ||
+        extractValidationMessage(detail) ||
+        `API error: ${response.status}`;
       const errorCode = detail?.error?.code || detail?.code || "unknown";
       const err = new Error(errorMsg);
       (err as any).statusCode = response.status;

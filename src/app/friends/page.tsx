@@ -460,18 +460,31 @@ function FriendsContent() {
             setSearchResults(null);
             return;
         }
+
+        // Client-side guard mirrors the server rule (>=3 chars before '@' + domain)
+        // so the user gets a friendly message instead of a raw 422 response.
+        if (!/^.{3,}@.+$/.test(email)) {
+            setError(t("friends.search_invalid_email"));
+            setSearchResults([]);
+            return;
+        }
+
         setSearching(true);
         setError(null);
         try {
             const res = await api.searchUsers(email);
             setSearchResults(res.users || []);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Search failed");
+            // Prefer the server-provided validation message when available,
+            // otherwise fall back to a localized generic message.
+            const message = err instanceof Error ? err.message : "";
+            const isGenericApiError = !message || /^API error: \d+$/.test(message);
+            setError(isGenericApiError ? t("friends.search_failed") : message);
             setSearchResults([]);
         } finally {
             setSearching(false);
         }
-    }, [searchQuery]);
+    }, [searchQuery, t]);
 
     const filteredFriends = friends.filter((f) =>
         f.user.display_name.toLowerCase().includes(searchQuery.toLowerCase())

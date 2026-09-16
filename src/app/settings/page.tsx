@@ -58,12 +58,25 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
             const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
+            const { unwrapIdentityPrivateKeys, wrapIdentityPrivateKeys, restoreIdentityFromBundle, deriveLegacyIdentityKeys } =
+                await import("@/lib/crypto/identity");
 
             const identity = await api.getCryptoIdentity();
 
-            // Re-wrap private keys
-            const unwrappedPk = await unwrapEntryKey(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
-            const newPrivateKeysWrapped = await wrapEntryKey(newSetup.masterKey, unwrappedPk);
+            // Re-wrap the SAME identity private keys with the new Master Key.
+            // The identity key pair is long-lived: its public keys must NOT change,
+            // otherwise all previously signed prekeys and friend handshakes break.
+            let newPrivateKeysWrapped: CipherEnvelope;
+            try {
+                const bundle = await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+                const restored = await restoreIdentityFromBundle(bundle);
+                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, restored);
+            } catch {
+                // Legacy format: the wrapped payload is the raw Ed25519 signing key.
+                // Reconstruct the legacy derived identity so the public keys stay identical.
+                const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
+                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
+            }
 
             // Fetch all entries (with cursor pagination) and friend secrets
             const [friendSecretsRes] = await Promise.all([
@@ -94,6 +107,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                         entry_key_ciphertext: reWrapped.ciphertext_b64,
                         entry_key_alg: reWrapped.alg,
                         entry_key_nonce: reWrapped.nonce_b64,
+                        entry_key_aad: reWrapped.aad_b64 ?? null,
                         entry_key_version: reWrapped.version,
                     };
                 })

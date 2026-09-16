@@ -703,6 +703,7 @@ export const api = {
       entry_key_ciphertext: string;
       entry_key_alg: string;
       entry_key_nonce: string;
+      entry_key_aad?: string | null;
       entry_key_version: number;
     }[];
     friend_secrets?: {

@@ -4,8 +4,14 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { api, getApiUrl } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
-import { decryptPrivateKey, encryptPrivateKey } from "@/lib/crypto/identity";
+import {
+    decryptPrivateKey,
+    generateIdentityKeys,
+    unwrapIdentityPrivateKeys,
+    wrapIdentityPrivateKeys,
+} from "@/lib/crypto/identity";
 import { fromBase64, toBase64 } from "@/lib/crypto/utils";
+import type { CipherEnvelope } from "@/lib/crypto/types";
 import { generatePrekeys, signPrekeyPublic } from "@/lib/crypto/prekeys";
 
 /* ------------------------------------------------------------------ */
@@ -100,6 +106,79 @@ async function clearSession() {
         secureStorage.removeItem(IDB_MASTER_KEY),
         secureStorage.removeItem(IDB_MASTER_KEY_EXPIRY),
     ]);
+}
+
+/**
+ * Resolves the Ed25519 signing private key from the server-stored wrapped envelope.
+ *
+ * New format: a JSON bundle containing BOTH the Ed25519 signing key and the X25519
+ * agreement key, wrapped by the Master Key.
+ *
+ * Legacy format: the raw Ed25519 signing private key (64 bytes) wrapped directly.
+ * We keep supporting it so existing users can still sign prekeys before migrating.
+ */
+async function resolveSigningPrivateKey(
+    masterKey: Uint8Array,
+    envelope: CipherEnvelope,
+): Promise<Uint8Array> {
+    try {
+        const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+        return fromBase64(bundle.signing_private_key_b64);
+    } catch {
+        // Fall back to the legacy format (raw wrapped signing key)
+        return decryptPrivateKey(masterKey, envelope);
+    }
+}
+
+/**
+ * One-time migration for users created before the "fixed identity key pair" change.
+ *
+ * Legacy users had their identity keys DERIVED from the Master Key, and only the
+ * Ed25519 signing key was wrapped. We detect that format, reconstruct the legacy
+ * derived identity (so the public keys stay identical), and re-upload it wrapped
+ * as the new bundle format. This is idempotent: new-format users are skipped.
+ */
+async function migrateLegacyIdentityIfNeeded(masterKey: Uint8Array): Promise<void> {
+    try {
+        const identity = await api.getCryptoIdentity();
+
+        // Already in the new bundle format → nothing to do
+        try {
+            await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+            return;
+        } catch {
+            // Not a bundle → likely legacy, continue below
+        }
+
+        const { deriveLegacyIdentityKeys, wrapIdentityPrivateKeys: wrapBundle } =
+            await import("@/lib/crypto/identity");
+
+        // Reconstruct the exact same derived keys the legacy code would have produced
+        const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
+
+        // Sanity check: the derived public keys must match what the server has,
+        // otherwise we would silently overwrite a different identity.
+        if (
+            toBase64(legacyIdentity.signingKey.publicKey) !== identity.signing_public_key_b64 ||
+            toBase64(legacyIdentity.keyAgreementKey.publicKey) !== identity.key_agreement_public_key_b64
+        ) {
+            console.warn("Identity migration skipped: derived public keys do not match server record.");
+            return;
+        }
+
+        const wrapped = await wrapBundle(masterKey, legacyIdentity);
+        await api.setCryptoIdentity({
+            identity_version: identity.identity_version,
+            signing_public_key_b64: identity.signing_public_key_b64,
+            key_agreement_public_key_b64: identity.key_agreement_public_key_b64,
+            private_keys_wrapped_by_master: wrapped,
+            device_label: identity.device_label,
+        });
+        console.log("Identity migrated to fixed-key bundle format.");
+    } catch (err) {
+        // Best-effort migration — never block login on failure
+        console.warn("Identity migration failed:", err);
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -282,16 +361,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
 
-            // Derive identity keys deterministically from master key (Ed25519 seed)
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(mk);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
-            const signingPublicKey = identitySigningKeyPair.publicKey;
+            // Generate a RANDOM, long-lived identity key pair.
+            // It is generated exactly once and then protected (wrapped) by the Master Key.
+            // Changing the Master Key later only re-wraps these same keys, so the
+            // identity public keys — and therefore all prekey signatures — stay valid.
+            const identity = await generateIdentityKeys();
+            const signingPrivateKey = identity.signingKey.privateKey;
+            const signingPublicKey = identity.signingKey.publicKey;
+            const keyAgreementPublicKey = identity.keyAgreementKey.publicKey;
 
-            // Convert Ed25519 signing key to X25519 key agreement key
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(signingPrivateKey);
-            const keyAgreementPublicKey = sodium.crypto_sign_ed25519_pk_to_curve25519(signingPublicKey);
-
-            const wrappedSigning = await encryptPrivateKey(mk, signingPrivateKey);
+            // Wrap BOTH private keys (Ed25519 signing + X25519 agreement) with the Master Key
+            const wrappedIdentity = await wrapIdentityPrivateKeys(mk, identity);
 
             const signingPubB64 = toBase64(signingPublicKey);
             const agreementPubB64 = toBase64(keyAgreementPublicKey);
@@ -300,7 +380,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 identity_version: 1,
                 signing_public_key_b64: signingPubB64,
                 key_agreement_public_key_b64: agreementPubB64,
-                private_keys_wrapped_by_master: wrappedSigning,
+                private_keys_wrapped_by_master: wrappedIdentity,
                 device_label: navigator.userAgent?.slice(0, 128) || "web",
             });
 
@@ -354,6 +434,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 throw new Error("Invalid master password");
             }
 
+            // Best-effort: upgrade legacy (derived) identities to the fixed-key bundle format.
+            // Runs before we hand control back so subsequent prekey signing uses the new format.
+            await migrateLegacyIdentityIfNeeded(mk);
+
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
         } catch (err: any) {
@@ -390,7 +474,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
 
-            const signingPrivateKey = await decryptPrivateKey(current.masterKey, identity.private_keys_wrapped_by_master);
+            const signingPrivateKey = await resolveSigningPrivateKey(
+                current.masterKey,
+                identity.private_keys_wrapped_by_master,
+            );
 
             // Use batched prekey IDs to avoid collisions:
             // Batch 1: IDs 1-50, Batch 2: IDs 51-100, Batch 3: IDs 101-150, etc.

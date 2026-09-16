@@ -2,7 +2,7 @@ name: Build and Push Docker Image (Web)
 
 on:
   push:
-    branches: [master]
+    branches: [master, develope]
 
 jobs:
   build-and-push:

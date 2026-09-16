@@ -79,7 +79,8 @@ export async function computeVerificationWords(
     // Sort deterministically so both sides get the same input regardless of who is "sender"
     // We compare public keys to ensure consistent ordering (lexicographic bytes)
     const input = new Uint8Array(32 + 32 + 32);
-    if (compareBytes(myPk, theirPk) <= 0) {
+    const myFirst = compareBytes(myPk, theirPk) <= 0;
+    if (myFirst) {
         input.set(myPk, 0);
         input.set(theirPk, 32);
     } else {

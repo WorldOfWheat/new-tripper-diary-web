@@ -126,6 +126,7 @@ export const generateSharedSecret = async (myPrivateKey: Uint8Array, theirPublic
     rawSharedSecret,
     null
   );
+
   return hashedSharedSecret;
 };
 
@@ -268,6 +269,7 @@ export async function performReceiverKeyAgreement(
     senderEphemeralKey,
     senderIdentityKey
   );
+
   if (!valid) {
     throw new Error("Invalid handshake signature");
   }

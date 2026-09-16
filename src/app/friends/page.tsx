@@ -197,6 +197,19 @@ function FriendsContent() {
                 identitySigningKeyPair.publicKey,
                 sodium.base64_variants.ORIGINAL,
             );
+
+            // ── DIAGNOSTIC LOGGING (temporary) ──────────────────────
+            console.log("[friends:accept] identity keys", {
+                role: "receiver",
+                mySigningPkB64,
+                mySigningPkHex: Array.from(identitySigningKeyPair.publicKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
+                serverSenderSigningPkB64: senderIdentity.signing_public_key_b64,
+                serverSenderAgreementPkB64: senderIdentity.key_agreement_public_key_b64,
+                myAgreementPrivateKeyHex: Array.from(keyAgreementPrivateKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
+                sharedSecretHex: Array.from(sharedSecret).map((b) => b.toString(16).padStart(2, "0")).join(""),
+            });
+            // ────────────────────────────────────────────────────────
+
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 senderIdentity.signing_public_key_b64,
@@ -293,6 +306,19 @@ function FriendsContent() {
                 identitySigningKeyPair.publicKey,
                 sodium.base64_variants.ORIGINAL,
             );
+
+            // ── DIAGNOSTIC LOGGING (temporary) ──────────────────────
+            console.log("[friends:send] identity keys", {
+                role: "sender",
+                mySigningPkB64,
+                mySigningPkHex: Array.from(identitySigningKeyPair.publicKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
+                serverRecipientSigningPkB64: recipientIdentity.signing_public_key_b64,
+                serverRecipientAgreementPkB64: recipientIdentity.key_agreement_public_key_b64,
+                myAgreementPrivateKeyHex: Array.from(keyAgreementPrivateKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
+                sharedSecretHex: Array.from(sharedSecret).map((b) => b.toString(16).padStart(2, "0")).join(""),
+            });
+            // ────────────────────────────────────────────────────────
+
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 recipientIdentity.signing_public_key_b64,
@@ -354,6 +380,21 @@ function FriendsContent() {
 
             // Try to load stored shared secret (may not exist for old friendships)
             const sharedSecret = await loadSharedSecret(userId, state.masterKey);
+
+            // ── DIAGNOSTIC LOGGING (temporary) ──────────────────────
+            console.log("[friends:view] identity keys", {
+                role: "viewer",
+                mySigningPkB64,
+                mySigningPkHex: Array.from(identitySigningKeyPair.publicKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
+                serverFriendSigningPkB64: friendIdentity.signing_public_key_b64,
+                serverFriendAgreementPkB64: friendIdentity.key_agreement_public_key_b64,
+                hasSharedSecret: !!sharedSecret,
+                sharedSecretHex: sharedSecret
+                    ? Array.from(sharedSecret).map((b) => b.toString(16).padStart(2, "0")).join("")
+                    : null,
+            });
+            // ────────────────────────────────────────────────────────
+
             let words: string[];
             if (sharedSecret) {
                 // Full verification with shared secret (new friendships)

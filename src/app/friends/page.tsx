@@ -171,11 +171,19 @@ function FriendsContent() {
                 storeSharedSecret,
             } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { toBase64 } = await import("@/lib/crypto/utils");
 
-            // Derive our X25519 key agreement private key from master key
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
+            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
+            // The identity key pair is randomly generated once and must NOT be re-derived
+            // from the master key, otherwise handshake signatures and DH secrets break.
+            const myIdentity = await api.getCryptoIdentity();
+            const identity = await resolveIdentityFromWrapped(
+                state.masterKey,
+                myIdentity.private_keys_wrapped_by_master,
+            );
+            const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
+            const signingPrivateKey = identity.signingKey.privateKey;
 
             // Get sender's identity public keys
             const senderIdentity = await api.getUserIdentity(fromUserId);
@@ -193,22 +201,7 @@ function FriendsContent() {
             await storeSharedSecret(fromUserId, sharedSecret, state.masterKey);
 
             // Compute verification words
-            const mySigningPkB64 = sodium.to_base64(
-                identitySigningKeyPair.publicKey,
-                sodium.base64_variants.ORIGINAL,
-            );
-
-            // ── DIAGNOSTIC LOGGING (temporary) ──────────────────────
-            console.log("[friends:accept] identity keys", {
-                role: "receiver",
-                mySigningPkB64,
-                mySigningPkHex: Array.from(identitySigningKeyPair.publicKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
-                serverSenderSigningPkB64: senderIdentity.signing_public_key_b64,
-                serverSenderAgreementPkB64: senderIdentity.key_agreement_public_key_b64,
-                myAgreementPrivateKeyHex: Array.from(keyAgreementPrivateKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
-                sharedSecretHex: Array.from(sharedSecret).map((b) => b.toString(16).padStart(2, "0")).join(""),
-            });
-            // ────────────────────────────────────────────────────────
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
             const words = await computeVerificationWords(
                 mySigningPkB64,
@@ -281,14 +274,22 @@ function FriendsContent() {
 
             const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required for key agreement");
             }
 
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
+            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
+            // Must NOT be re-derived from the master key (see identity.ts).
+            const myIdentity = await api.getCryptoIdentity();
+            const identity = await resolveIdentityFromWrapped(
+                state.masterKey,
+                myIdentity.private_keys_wrapped_by_master,
+            );
+            const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
+            const signingPrivateKey = identity.signingKey.privateKey;
 
             // Single DH key agreement with recipient's identity key
             const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
@@ -302,22 +303,7 @@ function FriendsContent() {
             await storeSharedSecret(userId, sharedSecret, state.masterKey);
 
             // Compute verification words
-            const mySigningPkB64 = sodium.to_base64(
-                identitySigningKeyPair.publicKey,
-                sodium.base64_variants.ORIGINAL,
-            );
-
-            // ── DIAGNOSTIC LOGGING (temporary) ──────────────────────
-            console.log("[friends:send] identity keys", {
-                role: "sender",
-                mySigningPkB64,
-                mySigningPkHex: Array.from(identitySigningKeyPair.publicKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
-                serverRecipientSigningPkB64: recipientIdentity.signing_public_key_b64,
-                serverRecipientAgreementPkB64: recipientIdentity.key_agreement_public_key_b64,
-                myAgreementPrivateKeyHex: Array.from(keyAgreementPrivateKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
-                sharedSecretHex: Array.from(sharedSecret).map((b) => b.toString(16).padStart(2, "0")).join(""),
-            });
-            // ────────────────────────────────────────────────────────
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
             const words = await computeVerificationWords(
                 mySigningPkB64,
@@ -364,36 +350,26 @@ function FriendsContent() {
 
             const { loadSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required");
             }
 
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const mySigningPkB64 = sodium.to_base64(
-                identitySigningKeyPair.publicKey,
-                sodium.base64_variants.ORIGINAL,
+            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
+            const myIdentity = await api.getCryptoIdentity();
+            const identity = await resolveIdentityFromWrapped(
+                state.masterKey,
+                myIdentity.private_keys_wrapped_by_master,
             );
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
             // Get friend's identity from server
             const friendIdentity = await api.getUserIdentity(userId);
 
             // Try to load stored shared secret (may not exist for old friendships)
             const sharedSecret = await loadSharedSecret(userId, state.masterKey);
-
-            // ── DIAGNOSTIC LOGGING (temporary) ──────────────────────
-            console.log("[friends:view] identity keys", {
-                role: "viewer",
-                mySigningPkB64,
-                mySigningPkHex: Array.from(identitySigningKeyPair.publicKey).map((b) => b.toString(16).padStart(2, "0")).join(""),
-                serverFriendSigningPkB64: friendIdentity.signing_public_key_b64,
-                serverFriendAgreementPkB64: friendIdentity.key_agreement_public_key_b64,
-                hasSharedSecret: !!sharedSecret,
-                sharedSecretHex: sharedSecret
-                    ? Array.from(sharedSecret).map((b) => b.toString(16).padStart(2, "0")).join("")
-                    : null,
-            });
-            // ────────────────────────────────────────────────────────
 
             let words: string[];
             if (sharedSecret) {

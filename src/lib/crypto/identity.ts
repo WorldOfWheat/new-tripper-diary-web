@@ -101,6 +101,30 @@ export const deriveLegacyIdentityKeys = async (masterKey: Uint8Array): Promise<C
 };
 
 /**
+ * Resolves the full CryptoIdentity (both private keys) from the value stored on the server.
+ *
+ * The server stores `private_keys_wrapped_by_master` as a CipherEnvelope. Two formats exist:
+ *   - NEW: a JSON bundle containing BOTH the Ed25519 signing key and the X25519 agreement key.
+ *   - LEGACY: the raw Ed25519 signing key, with the agreement key deterministically derived
+ *     from the master key (the old behaviour).
+ *
+ * This helper transparently supports both so callers (friend handshakes, prekey signing, etc.)
+ * always get the correct long-lived identity keys.
+ */
+export const resolveIdentityFromWrapped = async (
+  masterKey: Uint8Array,
+  envelope: CipherEnvelope
+): Promise<CryptoIdentity> => {
+  try {
+    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+    return await restoreIdentityFromBundle(bundle);
+  } catch {
+    // Legacy format: reconstruct the deterministically derived identity.
+    return await deriveLegacyIdentityKeys(masterKey);
+  }
+};
+
+/**
  * Generates a new Crypto Identity containing both Signing Key Pair and Key Agreement Key Pair.
  */
 export const generateIdentityKeys = async (): Promise<CryptoIdentity> => {

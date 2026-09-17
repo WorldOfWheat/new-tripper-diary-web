@@ -60,6 +60,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
             const { unwrapIdentityPrivateKeys, wrapIdentityPrivateKeys, restoreIdentityFromBundle, deriveLegacyIdentityKeys } =
                 await import("@/lib/crypto/identity");
+            const { unwrapPrekeyPrivateKey, wrapPrekeyPrivateKey } = await import("@/lib/crypto/prekeys");
 
             const identity = await api.getCryptoIdentity();
 
@@ -77,6 +78,45 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
                 newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
             }
+
+            // Re-wrap every stored one-time prekey private key with the new Master Key.
+            // These live in their own append-only table (NOT in the identity bundle),
+            // so they must be re-wrapped explicitly. Dropping them would silently break
+            // every in-flight X3DH handshake: a sender may already have claimed one of
+            // these prekeys, and the receiver would no longer be able to complete the
+            // matching DH.
+            const storedPrekeyPrivateKeys = await api.listPrekeyPrivateKeys();
+            const rewrappedPrekeyPrivateKeys = (
+                await Promise.all(
+                    (storedPrekeyPrivateKeys.prekeys || []).map(async (pk) => {
+                        try {
+                            const privateKey = await unwrapPrekeyPrivateKey(masterKey, {
+                                ciphertext_b64: pk.ciphertext_b64,
+                                alg: pk.alg,
+                                nonce_b64: pk.nonce_b64,
+                                version: pk.version,
+                            });
+                            const reWrapped = await wrapPrekeyPrivateKey(
+                                newSetup.masterKey,
+                                pk.prekey_id,
+                                privateKey,
+                            );
+                            return {
+                                prekey_id: pk.prekey_id,
+                                ciphertext_b64: reWrapped.ciphertext_b64,
+                                alg: reWrapped.alg,
+                                nonce_b64: reWrapped.nonce_b64,
+                                version: reWrapped.version,
+                            };
+                        } catch (err) {
+                            // A prekey we cannot unwrap (e.g. legacy bundle-only key) is
+                            // skipped rather than aborting the whole re-key.
+                            console.warn(`Skipping prekey ${pk.prekey_id} during re-key:`, err);
+                            return null;
+                        }
+                    }),
+                )
+            ).filter((p): p is NonNullable<typeof p> => p !== null);
 
             // Fetch all entries (with cursor pagination) and friend secrets
             const [friendSecretsRes] = await Promise.all([
@@ -146,6 +186,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 new_private_keys_wrapped_by_master: newPrivateKeysWrapped,
                 entries: rewrappedEntries.filter((e): e is NonNullable<typeof e> => e !== null),
                 friend_secrets: rewrappedFriendSecrets,
+                prekey_private_keys: rewrappedPrekeyPrivateKeys,
             });
 
             onStatus({ type: "success", message: t("settings.master_key.success") });

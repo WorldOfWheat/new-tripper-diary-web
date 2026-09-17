@@ -295,6 +295,28 @@ export interface ClaimPrekeyResponse {
   display_name?: string;
 }
 
+/** A single prekey private key, wrapped by the owner's Master Key. */
+export interface WrappedPrekeyPrivateKey {
+  prekey_id: number;
+  ciphertext_b64: string;
+  alg: string;
+  nonce_b64: string;
+  version: number;
+}
+
+export interface UploadPrekeyPrivateKeysRequest {
+  prekeys: WrappedPrekeyPrivateKey[];
+}
+
+export interface UploadPrekeyPrivateKeysResponse {
+  accepted: number;
+  skipped: number;
+}
+
+export interface ListPrekeyPrivateKeysResponse {
+  prekeys: WrappedPrekeyPrivateKey[];
+}
+
 // Entries
 export interface ApiEntrySummary {
   entry_id: string;
@@ -432,6 +454,8 @@ export interface PresignDownloadResponse {
 export interface FriendHandshakeMessage {
   type: 'handshake-v1';
   sender_identity_version: number;
+  /** The recipient's one-time prekey the sender claimed. Absent for legacy handshakes. */
+  recipient_prekey_id?: number | null;
   sender_ephemeral_public_key_b64: string;
   payload_cipher: CipherEnvelope;
   signature_b64: string;
@@ -800,6 +824,13 @@ export const api = {
       nonce_b64: string;
       version: number;
     }[];
+    prekey_private_keys?: {
+      prekey_id: number;
+      ciphertext_b64: string;
+      alg: string;
+      nonce_b64: string;
+      version: number;
+    }[];
   }): Promise<StatusOk> => {
     return request('/me/re-key', {
       method: 'POST',
@@ -833,6 +864,31 @@ export const api = {
   /** Get a user's crypto identity without claiming a prekey */
   getUserIdentity: async (userId: string): Promise<ClaimPrekeyResponse> => {
     return request(`/prekeys/identity/${userId}`);
+  },
+
+  /**
+   * Append wrapped prekey private keys.
+   *
+   * APPEND-ONLY: re-uploading an existing prekey_id is a no-op, so this is safe
+   * to call concurrently from multiple devices without clobbering each other.
+   */
+  uploadPrekeyPrivateKeys: async (
+    payload: UploadPrekeyPrivateKeysRequest,
+  ): Promise<UploadPrekeyPrivateKeysResponse> => {
+    return request('/me/prekey-private-keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Fetch ONE wrapped prekey private key by id (owner only). */
+  getPrekeyPrivateKey: async (prekeyId: number): Promise<WrappedPrekeyPrivateKey> => {
+    return request(`/me/prekey-private-keys/${prekeyId}`);
+  },
+
+  /** List ALL wrapped prekey private keys owned by the caller (owner only). */
+  listPrekeyPrivateKeys: async (): Promise<ListPrekeyPrivateKeysResponse> => {
+    return request('/me/prekey-private-keys');
   },
 
   // ── Entries ─────────────────────────────────────────────────────────────

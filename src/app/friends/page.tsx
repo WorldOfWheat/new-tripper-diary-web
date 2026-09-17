@@ -174,11 +174,13 @@ function FriendsContent() {
             } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { unwrapPrekeyPrivateKey } = await import("@/lib/crypto/prekeys");
             const { toBase64 } = await import("@/lib/crypto/utils");
 
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
-            // The identity key pair is randomly generated once and must NOT be re-derived
-            // from the master key, otherwise handshake signatures and DH secrets break.
+            // The identity key pair is randomly generated once and must NOT be
+            // re-derived from the master key, otherwise handshake signatures and DH
+            // secrets break.
             const myIdentity = await api.getCryptoIdentity();
             const identity = await resolveIdentityFromWrapped(
                 state.masterKey,
@@ -191,12 +193,31 @@ function FriendsContent() {
             const senderIdentity = await api.getUserIdentity(fromUserId);
             const h = incomingMsg.handshake_message;
 
+            // If the sender claimed one of our prekeys, fetch its private half from the
+            // append-only server store so we can mirror the X3DH quadruple DH. Missing
+            // (e.g. generated on another device that never uploaded it) → fall back to
+            // the legacy single DH.
+            let prekeyPrivateKey: Uint8Array | undefined;
+            if (h.recipient_prekey_id != null) {
+                try {
+                    const wrapped = await api.getPrekeyPrivateKey(h.recipient_prekey_id);
+                    prekeyPrivateKey = await unwrapPrekeyPrivateKey(state.masterKey, wrapped);
+                } catch (err) {
+                    console.warn(
+                        `Prekey ${h.recipient_prekey_id} was claimed but its private key could not be fetched; falling back to identity-key DH.`,
+                        err,
+                    );
+                }
+            }
+
             // Perform receiver-side key agreement: derive shared secret
             const sharedSecret = await performReceiverKeyAgreement(
                 keyAgreementPrivateKey,
                 h.sender_ephemeral_public_key_b64,
                 h.signature_b64,
                 senderIdentity.signing_public_key_b64,
+                senderIdentity.key_agreement_public_key_b64,
+                prekeyPrivateKey,
             );
 
             // Store shared secret locally AND upload wrapped copy to server
@@ -269,8 +290,25 @@ function FriendsContent() {
         setAddingFriend(userId);
         setError(null);
         try {
-            // Get recipient's crypto identity
-            const recipientIdentity = await api.getUserIdentity(userId);
+            // Claim one of the recipient's one-time prekeys. This atomically marks it
+            // as used on the server so it is never handed out twice.
+            // If the recipient has no prekeys left we fall back to the legacy single-DH
+            // handshake (no forward secrecy on their side, but still functional).
+            let recipientPrekeyPublicKeyB64: string | undefined;
+            let recipientPrekeyId: number | undefined;
+            let recipientIdentity;
+            try {
+                const claimed = await api.claimPrekey(userId);
+                recipientIdentity = claimed;
+                if (claimed.one_time_prekey?.public_key_b64) {
+                    recipientPrekeyPublicKeyB64 = claimed.one_time_prekey.public_key_b64;
+                    recipientPrekeyId = claimed.one_time_prekey.prekey_id;
+                }
+            } catch {
+                // No prekeys available (or claim failed) → fall back to identity-key DH
+                recipientIdentity = await api.getUserIdentity(userId);
+            }
+
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
 
@@ -293,12 +331,14 @@ function FriendsContent() {
             const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
             const signingPrivateKey = identity.signingKey.privateKey;
 
-            // Single DH key agreement with recipient's identity key
+            // X3DH key agreement. When a prekey was claimed this performs the full
+            // quadruple DH; otherwise it degrades to the legacy single DH.
             const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
                 await performSenderKeyAgreement(
                     keyAgreementPrivateKey,
                     signingPrivateKey,
                     recipientIdentity.key_agreement_public_key_b64,
+                    recipientPrekeyPublicKeyB64,
                 );
 
             // Store shared secret locally AND upload wrapped copy to server
@@ -317,12 +357,15 @@ function FriendsContent() {
             const payload: import("@/lib/api").CreateFriendRequestRequest = {
                 to_user_id: userId,
                 using_prekey: {
-                    prekey_id: 1,
+                    // Real claimed prekey id, or 1 as a legacy placeholder when none was available
+                    prekey_id: recipientPrekeyId ?? 1,
                     recipient_identity_version: recipientIdentity.identity_version,
                 },
                 handshake_message: {
                     type: "handshake-v1",
                     sender_identity_version: 1,
+                    // Tells the receiver which of THEIR prekeys to use for the DH
+                    recipient_prekey_id: recipientPrekeyId ?? null,
                     sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
                     payload_cipher: payloadCipher,
                     signature_b64: signatureB64,

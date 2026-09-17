@@ -8,25 +8,45 @@ export interface CryptoIdentity {
 }
 
 /**
+ * A single one-time prekey whose PRIVATE half is kept client-side.
+ *
+ * The public half is uploaded to the server (signed by the identity signing key)
+ * so a sender can claim it. The private half must be retained locally, otherwise
+ * the receiver cannot complete the DH that involves the prekey.
+ */
+export interface StoredPrekey {
+  prekey_id: number;
+  private_key_b64: string; // X25519 secret key (32 bytes)
+}
+
+/**
  * Serialized form of the private keys that get wrapped by the Master Key.
- * Both private keys are stored so the identity can be fully restored on any device.
+ * Both identity private keys are stored so the identity can be fully restored on any device.
+ *
+ * `prekey_private_keys` holds the private halves of the one-time prekeys that are
+ * still unclaimed. It is optional so bundles written by older clients (which did
+ * not persist prekeys) remain readable.
  */
 export interface IdentityPrivateKeyBundle {
   signing_private_key_b64: string;   // Ed25519 secret key (64 bytes)
   agreement_private_key_b64: string; // X25519 secret key (32 bytes)
+  prekey_private_keys?: StoredPrekey[];
 }
 
 /**
- * Wraps the full identity private key bundle (Ed25519 signing + X25519 agreement)
- * using the Master Key. The public keys are stored in plaintext on the server.
+ * Wraps the full identity private key bundle (Ed25519 signing + X25519 agreement,
+ * plus any retained one-time prekey private keys) using the Master Key.
+ * The public keys are stored in plaintext on the server.
  */
 export const wrapIdentityPrivateKeys = async (
   masterKey: Uint8Array,
-  identity: CryptoIdentity
+  identity: CryptoIdentity,
+  prekeyPrivateKeys: StoredPrekey[] = []
 ): Promise<CipherEnvelope> => {
   const bundle: IdentityPrivateKeyBundle = {
     signing_private_key_b64: toBase64(identity.signingKey.privateKey),
     agreement_private_key_b64: toBase64(identity.keyAgreementKey.privateKey),
+    prekey_private_keys: prekeyPrivateKeys,
   };
   return encryptPrivateKey(masterKey, fromString(JSON.stringify(bundle)));
 };
@@ -43,6 +63,10 @@ export const unwrapIdentityPrivateKeys = async (
   const parsed = JSON.parse(toString(plaintext)) as IdentityPrivateKeyBundle;
   if (!parsed.signing_private_key_b64 || !parsed.agreement_private_key_b64) {
     throw new Error('Invalid identity private key bundle.');
+  }
+  // Older bundles have no prekey section; normalise to an empty array.
+  if (!Array.isArray(parsed.prekey_private_keys)) {
+    parsed.prekey_private_keys = [];
   }
   return parsed;
 };
@@ -122,6 +146,25 @@ export const resolveIdentityFromWrapped = async (
     // Legacy format: reconstruct the deterministically derived identity.
     return await deriveLegacyIdentityKeys(masterKey);
   }
+};
+
+/**
+ * Resolves the identity AND the retained one-time prekey private keys.
+ *
+ * Unlike `resolveIdentityFromWrapped`, this does NOT silently fall back to the
+ * legacy derivation: a legacy user has no stored prekeys, so callers that need
+ * prekeys must handle the empty list explicitly.
+ */
+export const resolveIdentityBundleFromWrapped = async (
+  masterKey: Uint8Array,
+  envelope: CipherEnvelope
+): Promise<{ identity: CryptoIdentity; prekeyPrivateKeys: StoredPrekey[] }> => {
+  const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+  const identity = await restoreIdentityFromBundle(bundle);
+  return {
+    identity,
+    prekeyPrivateKeys: bundle.prekey_private_keys ?? [],
+  };
 };
 
 /**

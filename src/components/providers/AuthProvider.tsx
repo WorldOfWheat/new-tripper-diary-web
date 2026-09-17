@@ -7,12 +7,18 @@ import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/mas
 import {
     decryptPrivateKey,
     generateIdentityKeys,
+    resolveIdentityBundleFromWrapped,
     unwrapIdentityPrivateKeys,
     wrapIdentityPrivateKeys,
+    type StoredPrekey,
 } from "@/lib/crypto/identity";
 import { fromBase64, toBase64 } from "@/lib/crypto/utils";
-import type { CipherEnvelope } from "@/lib/crypto/types";
-import { generatePrekeys, signPrekeyPublic } from "@/lib/crypto/prekeys";
+import type { CipherEnvelope, Prekey } from "@/lib/crypto/types";
+import {
+    generatePrekeys,
+    signPrekeyPublic,
+    wrapPrekeyBatch,
+} from "@/lib/crypto/prekeys";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                             */
@@ -127,6 +133,38 @@ async function resolveSigningPrivateKey(
     } catch {
         // Fall back to the legacy format (raw wrapped signing key)
         return decryptPrivateKey(masterKey, envelope);
+    }
+}
+
+/**
+ * Persists the PRIVATE halves of freshly generated prekeys via the APPEND-ONLY
+ * endpoint.
+ *
+ * Each prekey private key is wrapped individually by the Master Key and stored as
+ * its own row. Re-uploading an existing prekey_id is a no-op, so two devices
+ * refilling concurrently can never clobber each other's keys (which was possible
+ * when everything lived in the single, wholesale-overwritten identity bundle).
+ *
+ * Best-effort: a failure here degrades to the legacy single-DH handshake rather
+ * than breaking prekey upload.
+ */
+async function persistPrekeyPrivateKeys(
+    masterKey: Uint8Array,
+    prekeys: Prekey[],
+): Promise<void> {
+    try {
+        const wrapped = await wrapPrekeyBatch(masterKey, prekeys);
+        await api.uploadPrekeyPrivateKeys({
+            prekeys: wrapped.map((w) => ({
+                prekey_id: w.prekey_id,
+                ciphertext_b64: w.ciphertext_b64,
+                alg: w.alg,
+                nonce_b64: w.nonce_b64,
+                version: w.version,
+            })),
+        });
+    } catch (err) {
+        console.warn("Failed to persist prekey private keys:", err);
     }
 }
 
@@ -375,7 +413,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const signingPublicKey = identity.signingKey.publicKey;
             const keyAgreementPublicKey = identity.keyAgreementKey.publicKey;
 
-            // Wrap BOTH private keys (Ed25519 signing + X25519 agreement) with the Master Key
+            // Generate the initial batch of one-time prekeys.
+            // Their PRIVATE halves are persisted separately via the append-only
+            // endpoint (see persistPrekeyPrivateKeys below); without them the
+            // receiver could never complete the X3DH DH.
+            const prekeys = await generatePrekeys(1, 50);
+
+            // Wrap only the identity private keys (Ed25519 signing + X25519 agreement)
+            // with the Master Key. Prekey private keys live in their own rows.
             const wrappedIdentity = await wrapIdentityPrivateKeys(mk, identity);
 
             const signingPubB64 = toBase64(signingPublicKey);
@@ -389,7 +434,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 device_label: navigator.userAgent?.slice(0, 128) || "web",
             });
 
-            const prekeys = await generatePrekeys(1, 50);
             const signedPrekeys = [];
             for (const pk of prekeys) {
                 const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
@@ -404,6 +448,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 identity_version: 1,
                 prekeys: signedPrekeys,
             });
+
+            // Persist the PRIVATE halves of the initial prekeys (append-only).
+            await persistPrekeyPrivateKeys(mk, prekeys);
 
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
@@ -506,6 +553,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 identity_version: identity.identity_version,
                 prekeys: signedPrekeys,
             });
+
+            // Persist the PRIVATE halves of the new prekeys (append-only),
+            // otherwise the receiver cannot complete the X3DH DH for these prekeys.
+            await persistPrekeyPrivateKeys(current.masterKey, prekeys);
 
             console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys (batch starting at ${startId})`);
         } catch (err) {

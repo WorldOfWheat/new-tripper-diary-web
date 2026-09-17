@@ -161,7 +161,7 @@ export const decryptWithSharedSecret = async (sharedSecret: Uint8Array, envelope
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null, ciphertext, null, nonce, sharedSecret
     );
-  } catch (error) {
+  } catch {
     throw new Error('Failed to decrypt data with Shared Secret.');
   }
 };

@@ -3,24 +3,28 @@
 import Link from "next/link";
 import { Info, Mail, Code2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+import type { RuntimeConfig } from "@/lib/api";
+
+// Runtime config is injected by a server component and never changes after
+// load, so the store never notifies subscribers.
+const subscribe = () => () => { };
+const getRuntimeConfig = (): RuntimeConfig =>
+    typeof window === "undefined" ? {} : (window.__RUNTIME_CONFIG__ ?? {});
+const getServerRuntimeConfig = (): RuntimeConfig => ({});
 
 export function Footer() {
     const { t } = useTranslation();
     const year = new Date().getFullYear();
-    const [appVersion, setAppVersion] = useState("");
-    const [gitHash, setGitHash] = useState("");
-
-    useEffect(() => {
-        // Read version from runtime config injected by server component
-        const cfg = (window as any).__RUNTIME_CONFIG__;
-        if (cfg?.APP_VERSION) {
-            setAppVersion(cfg.APP_VERSION);
-        }
-        if (cfg?.GIT_HASH) {
-            setGitHash(cfg.GIT_HASH);
-        }
-    }, []);
+    // Read version from runtime config injected by server component.
+    // `useSyncExternalStore` avoids a synchronous setState inside an effect.
+    const cfg = useSyncExternalStore(
+        subscribe,
+        getRuntimeConfig,
+        getServerRuntimeConfig,
+    );
+    const appVersion = cfg.APP_VERSION ?? "";
+    const gitHash = cfg.GIT_HASH ?? "";
 
     return (
         <footer

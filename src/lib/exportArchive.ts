@@ -93,7 +93,7 @@ export async function exportAllEntriesAsZip(
                 // Master key didn't work – try friend decryption
                 try {
                     const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
-                    const ownerId = (entry as any).owner?.user_id || (entry as any).user_id;
+                    const ownerId = entry.owner?.user_id || entry.user_id;
                     if (ownerId) {
                         entryKey = await decryptEntryKeyFromFriend(
                             ownerId,

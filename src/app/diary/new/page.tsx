@@ -116,10 +116,25 @@ function EditorContent() {
     const isEditing = !!editId;
     const fileInputRef = useRef<HTMLInputElement>(null);
 
-    const [title, setTitle] = useState("");
-    const [content, setContent] = useState("");
-    const [date, setDate] = useState(new Date().toISOString().slice(0, 10));
-    const [starred, setStarred] = useState(false);
+    // Restore a saved draft synchronously on first render (new entries only).
+    // Reading it in a lazy initialiser avoids a setState inside an effect.
+    const initialDraft = useMemo<Draft | null>(() => {
+        if (isEditing || typeof window === "undefined") return null;
+        try {
+            const stored = localStorage.getItem(DRAFT_KEY);
+            return stored ? (JSON.parse(stored) as Draft) : null;
+        } catch {
+            // corrupted draft, ignore
+            return null;
+        }
+    }, [isEditing]);
+
+    const [title, setTitle] = useState(() => initialDraft?.title ?? "");
+    const [content, setContent] = useState(() => initialDraft?.content ?? "");
+    const [date, setDate] = useState(
+        () => initialDraft?.date ?? new Date().toISOString().slice(0, 10),
+    );
+    const [starred, setStarred] = useState(() => initialDraft?.starred ?? false);
     const [visibility, setVisibility] = useState<'private' | 'friends' | 'public'>('private');
     const [images, setImages] = useState<ImageFile[]>([]);
     const [saving, setSaving] = useState(false);
@@ -129,7 +144,7 @@ function EditorContent() {
     const [dragOver, setDragOver] = useState(false);
     const [pendingNavigation, setPendingNavigation] = useState<string | null>(null);
     const [previewImage, setPreviewImage] = useState<string | null>(null);
-    const [loadingEntry, setLoadingEntry] = useState(false);
+    const [, setLoadingEntry] = useState(false);
     const [entryDates, setEntryDates] = useState<Set<string>>(new Set());
     const [entryDatesLoaded, setEntryDatesLoaded] = useState(false);
     const [calendarOpened, setCalendarOpened] = useState(false);
@@ -151,7 +166,7 @@ function EditorContent() {
                 setTitle(entry.title);
                 setDate(entry.occurred_on?.slice(0, 10) || new Date().toISOString().slice(0, 10));
                 setStarred(entry.starred);
-                setVisibility((entry as any).visibility || "private");
+                setVisibility(entry.visibility === "public" || entry.visibility === "friends" ? entry.visibility : "private");
 
                 // Try to decrypt and load content
                 if (masterKey && entry.entry_key_wrapped_by_master) {
@@ -206,25 +221,7 @@ function EditorContent() {
             }
         };
         loadEntry();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [editId, state.stage, masterKey]);
-
-    // Load draft from localStorage (only for new entries)
-    useEffect(() => {
-        if (isEditing) return;
-        try {
-            const stored = localStorage.getItem(DRAFT_KEY);
-            if (stored) {
-                const draft: Draft = JSON.parse(stored);
-                setTitle(draft.title);
-                setContent(draft.content);
-                setDate(draft.date);
-                setStarred(draft.starred);
-            }
-        } catch {
-            // corrupted draft, ignore
-        }
-    }, [isEditing]);
 
     // Auto-save draft to localStorage on changes (disabled while saving)
     useEffect(() => {
@@ -296,7 +293,6 @@ function EditorContent() {
         setSaving(true);
         try {
             // Trim title and content before saving
-            const trimmedTitle = title.trim();
             const trimmedContent = content.trim();
 
             // 1. Prepare text content for upload

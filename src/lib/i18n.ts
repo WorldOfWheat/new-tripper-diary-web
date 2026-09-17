@@ -3,7 +3,7 @@
  * Supports zh-TW and en.
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useCallback, useSyncExternalStore } from "react";
 
 export type Locale = 'zh-TW' | 'en';
 
@@ -869,19 +869,29 @@ export function setSsrLocale(locale: Locale) {
 
 export function useTranslation() {
   const [locale, setLocaleState] = useState<Locale>('zh-TW');
-  const [mounted, setMounted] = useState(false);
-  const localeRef = useRef(_ssrLocale);
 
-  useEffect(() => {
+  // `false` during SSR/hydration, `true` on the client. Using
+  // `useSyncExternalStore` avoids a synchronous setState inside an effect.
+  const mounted = useSyncExternalStore(
+    () => () => { },
+    () => true,
+    () => false,
+  );
+
+  // Adopt the persisted locale once we are on the client. Adjusting state
+  // during render is the React-recommended alternative to setState-in-effect.
+  if (mounted && locale === 'zh-TW') {
     const actual = getLocale();
-    localeRef.current = actual;
-    setMounted(true);
-    setLocaleState(actual);
-  }, []);
+    if (actual !== locale) {
+      setLocaleState(actual);
+    }
+  }
 
   const t = useCallback(
     (key: string, params?: Record<string, string | number>) => {
-      const effectiveLocale = mounted ? locale : localeRef.current;
+      // Before hydration, fall back to the SSR locale so the server and the
+      // first client render agree.
+      const effectiveLocale = mounted ? locale : _ssrLocale;
       let text = translations[effectiveLocale]?.[key] || translations['en']?.[key] || key;
       if (params) {
         Object.entries(params).forEach(([k, v]) => {

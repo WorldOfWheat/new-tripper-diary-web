@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useRef, useEffect, useCallback, useMemo, useId } from "react";
 import { ChevronLeft, ChevronRight, Calendar } from "lucide-react";
 import { getLocale, t } from "@/lib/i18n";
 
@@ -108,9 +108,18 @@ function getMonthNames(locale: string): string[] {
 
 export function DatePicker({ value, onChange, label, className = "", highlightedDates, onOpen }: DatePickerProps) {
     const [open, setOpen] = useState(false);
-    const [viewYear, setViewYear] = useState(0);
-    const [viewMonth, setViewMonth] = useState(0);
+    // Initialise the calendar view from the selected value (or today) so the
+    // first render is already correct — no setState inside an effect.
+    const [viewYear, setViewYear] = useState(() =>
+        value ? parseDate(value).getFullYear() : new Date().getFullYear(),
+    );
+    const [viewMonth, setViewMonth] = useState(() =>
+        value ? parseDate(value).getMonth() : new Date().getMonth(),
+    );
     const [focusedDay, setFocusedDay] = useState<number | null>(null);
+    // Tracks the (open, value) pair the view was last synced to. When it
+    // changes we adjust the view during render instead of in an effect.
+    const [syncedTo, setSyncedTo] = useState<string | null>(null);
     const ref = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     const calendarRef = useRef<HTMLDivElement>(null);
@@ -130,8 +139,9 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
     const today = new Date();
     const todayStr = formatDate(today.getFullYear(), today.getMonth(), today.getDate());
 
-    // Generate unique ID for ARIA relationships
-    const calendarId = useMemo(() => `datepicker-${Math.random().toString(36).slice(2, 9)}`, []);
+    // Generate unique ID for ARIA relationships. `useId` is SSR-safe and
+    // pure, unlike Math.random() inside useMemo.
+    const calendarId = `datepicker-${useId()}`;
     const labelId = `${calendarId}-label`;
 
     // Compute days array for the current view
@@ -144,17 +154,16 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
         return days;
     }, [viewYear, viewMonth]);
 
-    // Initialize calendar view to selected month, or today
-    useEffect(() => {
-        if (value) {
-            const d = parseDate(value);
-            setViewYear(d.getFullYear());
-            setViewMonth(d.getMonth());
-        } else {
-            setViewYear(today.getFullYear());
-            setViewMonth(today.getMonth());
-        }
-    }, [open, value]);
+    // Sync the calendar view to the selected month (or today) whenever the
+    // picker opens or the value changes. Adjusting state during render is the
+    // React-recommended alternative to a setState-in-effect.
+    const syncKey = `${open}:${value ?? ""}`;
+    if (open && syncedTo !== syncKey) {
+        setSyncedTo(syncKey);
+        const d = value ? parseDate(value) : new Date();
+        setViewYear(d.getFullYear());
+        setViewMonth(d.getMonth());
+    }
 
     // Notify parent when calendar opens (once per open)
     useEffect(() => {
@@ -167,16 +176,15 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
         }
     }, [open, onOpen]);
 
-    // Focus management when calendar opens
+    // Focus management when calendar opens. The day to focus is derived from
+    // the current value, so it is computed during render rather than stored
+    // via setState inside an effect.
+    const focusDay = value ? parseDate(value).getDate() : today.getDate();
     useEffect(() => {
         if (!open) {
             dayRefs.current.clear();
             return;
         }
-        const focusDay = value
-            ? parseDate(value).getDate()
-            : today.getDate();
-        setFocusedDay(focusDay);
         const timer = setTimeout(() => {
             const btn = dayRefs.current.get(focusDay);
             if (btn) {
@@ -186,7 +194,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
             }
         }, 50);
         return () => clearTimeout(timer);
-    }, [open, value]);
+    }, [open, focusDay]);
 
     // Close on click outside
     useEffect(() => {

@@ -2,13 +2,13 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff, Trash2, Pencil } from "lucide-react";
+import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, KeyRound, Eye, EyeOff, Trash2, Pencil } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { api } from "@/lib/api";
+import { api, type ApiEntrySummary, type FriendSecretItem } from "@/lib/api";
 import { formatDateTime } from "@/lib/formatDate";
-import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
+import { signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import type { CipherEnvelope } from "@/lib/crypto/types";
 import { Modal, ConfirmModal } from "@/components/ui/Modal";
 
@@ -21,7 +21,7 @@ interface LoginRecord {
 }
 
 // Change Master Key card component (extracted to prevent re-mount on parent re-render)
-function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: any) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
+function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: Record<string, string | number>) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
     const [open, setOpen] = useState(false);
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
@@ -84,7 +84,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             ]);
 
             // Paginate through all entries to handle any number of diaries
-            const allEntries: any[] = [];
+            const allEntries: ApiEntrySummary[] = [];
             let cursor: string | undefined;
             while (true) {
                 const page = await api.getEntries({ limit: 200, cursor });
@@ -95,7 +95,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 
             // Re-wrap all entry keys with new master key
             const rewrappedEntries = await Promise.all(
-                allEntries.map(async (entry: any) => {
+                allEntries.map(async (entry) => {
                     // Get entry detail to get the wrapped entry key
                     const entryDetail = await api.getEntry(entry.entry_id);
                     if (!entryDetail.entry_key_wrapped_by_master) return null;
@@ -115,7 +115,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 
             // Re-wrap all friend secrets
             const rewrappedFriendSecrets = await Promise.all(
-                (friendSecretsRes.secrets || []).map(async (fs: any) => {
+                (friendSecretsRes.secrets || []).map(async (fs: FriendSecretItem) => {
                     const unwrapped = await unwrapEntryKey(masterKey, {
                         ciphertext_b64: fs.wrapped_secret.ciphertext_b64,
                         alg: fs.wrapped_secret.alg,
@@ -144,7 +144,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                     verifier_b64: newSetup.verifier_b64,
                 },
                 new_private_keys_wrapped_by_master: newPrivateKeysWrapped,
-                entries: rewrappedEntries.filter(Boolean) as any[],
+                entries: rewrappedEntries.filter((e): e is NonNullable<typeof e> => e !== null),
                 friend_secrets: rewrappedFriendSecrets,
             });
 
@@ -155,12 +155,12 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             setCurrentPassword("");
             setNewPassword("");
             setConfirmPassword("");
-        } catch (err: any) {
-            setError(err.message || t("settings.master_key.error"));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : t("settings.master_key.error"));
         } finally {
             setChanging(false);
         }
-    }, [masterKey, currentPassword, newPassword, confirmPassword, t, onStatus]);
+    }, [masterKey, newPassword, confirmPassword, t, onStatus, onLogout]);
 
     return (
         <>
@@ -316,12 +316,12 @@ export default function SettingsPage() {
             setTelegramBotUsername(data.bot_username);
             setTelegramExpiresAt(data.expires_at);
             setCopied(false);
-        } catch (err: any) {
-            setStatus({ type: "error", message: err.message || "Failed to generate link code" });
+        } catch (err) {
+            setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to generate link code" });
         } finally {
             setTelegramGenerating(false);
         }
-    }, [t]);
+    }, []);
 
     const handleCopyCode = useCallback(() => {
         if (telegramCode) {
@@ -359,7 +359,7 @@ export default function SettingsPage() {
             // Refresh credentials list
             const data = await api.passkeyListCredentials();
             setPasskeyCredentials(data.credentials);
-        } catch (err) {
+        } catch {
             setStatus({ type: "error", message: t("settings.passkey.register_error") });
         } finally {
             setRegistering(false);
@@ -584,8 +584,8 @@ export default function SettingsPage() {
                                         setTelegramLinked(false);
                                         setTelegramChatId(null);
                                         setStatus({ type: "success", message: t("settings.telegram.unlink_success") });
-                                    } catch (err: any) {
-                                        setStatus({ type: "error", message: err.message || "Failed to unlink Telegram" });
+                                    } catch (err) {
+                                        setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to unlink Telegram" });
                                     }
                                 }}
                                 className="w-full bg-red-500/10 text-red-200 hover:bg-red-500/20 border border-red-400/30"
@@ -681,7 +681,7 @@ export default function SettingsPage() {
                                 </thead>
                                 <tbody>
                                     {loginRecords.map((record) => {
-                                        const isSuccess = (record as any).success !== false;
+                                        const isSuccess = record.success !== false;
                                         return (
                                             <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
                                                 <td className="py-3 pr-4 text-white/80 whitespace-nowrap">{formatDateTime(record.created_at)}</td>

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, getApiUrl } from "@/lib/api";
+import { api, getApiUrl, type AuthenticationCredentialJSON, type RegistrationCredentialJSON } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import {
@@ -199,8 +199,13 @@ export function useAuth(): AuthContextValue {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [state, setState] = useState<AuthState>({ stage: "loading" });
+    // `stateRef` mirrors `state` for use inside async callbacks. It is synced
+    // in an effect (not during render) because refs must not be written while
+    // rendering (react-hooks/refs).
     const stateRef = useRef<AuthState>(state);
-    stateRef.current = state;
+    useEffect(() => {
+        stateRef.current = state;
+    }, [state]);
 
     /** Calls /me to check if the current session (via httpOnly cookie) is valid, returns user info */
     async function fetchMeWithCookie(): Promise<{ jwt: string; userId: string; displayName: string } | null> {
@@ -440,10 +445,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
-        } catch (err: any) {
+        } catch (err) {
             console.error("Master key verify error:", err);
             // If the server says master key hasn't been set up, transition to setup mode
-            if (err?.errorCode === "master_key_not_setup") {
+            if (err instanceof Error && (err as { errorCode?: string }).errorCode === "master_key_not_setup") {
                 setState({ stage: "oauth_done", jwt, needsMasterKeySetup: true, userId, displayName });
                 return;
             }
@@ -564,10 +569,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const pkCred = credential as PublicKeyCredential;
             const assertion = pkCred.response as AuthenticatorAssertionResponse;
 
-            const credentialJson = {
+            const credentialJson: AuthenticationCredentialJSON = {
                 id: pkCred.id,
                 rawId: btoa(String.fromCharCode(...new Uint8Array(pkCred.rawId))),
-                type: pkCred.type,
+                type: pkCred.type as PublicKeyCredentialType,
                 response: {
                     clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(assertion.clientDataJSON))),
                     authenticatorData: btoa(String.fromCharCode(...new Uint8Array(assertion.authenticatorData))),
@@ -631,9 +636,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     displayName: creation_options.user.displayName,
                 },
                 challenge: b64ToArrayBuffer(creation_options.challenge),
-                pubKeyCredParams: creation_options.pubKeyCredParams.map((p: any) => ({
-                    alg: p.alg as number,
-                    type: p.type as string,
+                pubKeyCredParams: creation_options.pubKeyCredParams.map((p) => ({
+                    alg: p.alg,
+                    type: p.type,
                 })),
                 timeout: creation_options.timeout,
                 attestation: creation_options.attestation,
@@ -665,16 +670,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 return btoa(binary);
             };
 
-            const credentialJson = {
+            const credentialJson: RegistrationCredentialJSON = {
                 id: pkCred.id,
                 rawId: abToB64(pkCred.rawId),
-                type: pkCred.type,
+                type: pkCred.type as PublicKeyCredentialType,
                 response: {
                     clientDataJSON: abToB64(attestation.clientDataJSON),
                     attestationObject: abToB64(attestation.attestationObject),
                 },
                 clientExtensionResults: pkCred.getClientExtensionResults(),
-                transports: (attestation as any).getTransports?.() || [],
+                transports: attestation.getTransports?.() ?? [],
                 displayName: creation_options.user.displayName || "Passkey",
             };
 

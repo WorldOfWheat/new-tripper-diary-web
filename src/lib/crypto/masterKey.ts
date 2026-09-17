@@ -1,6 +1,5 @@
 import sodium from 'libsodium-wrappers-sumo';
-import { fromBase64, fromString, ready, toBase64 } from './utils';
-import type { CipherEnvelope } from './types';
+import { fromBase64, ready, toBase64 } from './utils';
 
 export interface KdfParams {
   salt_b64: string;

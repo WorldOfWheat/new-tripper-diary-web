@@ -196,7 +196,7 @@ export const decryptPrivateKey = async (masterKey: Uint8Array, envelope: CipherE
       masterKey
     );
     return decrypted;
-  } catch (error) {
+  } catch {
     throw new Error('Failed to decrypt private key. Incorrect Master Key or corrupted data.');
   }
 };

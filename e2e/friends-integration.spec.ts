@@ -33,7 +33,7 @@ import {
     encryptEntryPayload,
     decryptEntryPayload,
 } from '../src/lib/crypto/entries';
-import { toBase64, fromBase64 } from '../src/lib/crypto/utils';
+import { toBase64 } from '../src/lib/crypto/utils';
 
 const API = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
@@ -211,7 +211,7 @@ test.describe('Friend integration: full handshake with matching safety code', ()
             expect(hsRes.status()).toBe(200);
             const messages = (await hsRes.json()).messages;
             expect(messages).toHaveLength(1);
-            const incomingMsg = messages.find((m: any) => m.direction === 'incoming');
+            const incomingMsg = messages.find((m: { direction: string }) => m.direction === 'incoming');
             expect(incomingMsg).toBeTruthy();
             const h = incomingMsg.handshake_message;
 
@@ -300,7 +300,7 @@ test.describe('Friend integration: full handshake with matching safety code', ()
             );
             const threadMessages = (await thread.json()).messages;
             expect(threadMessages).toHaveLength(2);
-            const directions = threadMessages.map((m: any) => m.direction).sort();
+            const directions = threadMessages.map((m: { direction: string }) => m.direction).sort();
             expect(directions).toEqual(['incoming', 'outgoing']);
 
             // ── Removing the friend clears both directions ────────────────
@@ -555,7 +555,7 @@ async function becomeFriends(
         `${API}/api/v1/friends/requests/${friendRequestId}/handshake-messages`,
     );
     const messages = (await hsRes.json()).messages;
-    const incomingMsg = messages.find((m: any) => m.direction === 'incoming');
+    const incomingMsg = messages.find((m: { direction: string }) => m.direction === 'incoming');
     const h = incomingMsg.handshake_message;
 
     const aliceIdentity = await fetchIdentity(bob.request, alice.userId);

@@ -1,3 +1,5 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Lighthouse CI
+ * loads this file as CommonJS, so `require` is required here. */
 /**
  * Lighthouse CI configuration — mobile performance & accessibility budget.
  *

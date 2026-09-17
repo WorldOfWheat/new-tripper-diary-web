@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { LogIn, Shield, Fingerprint, KeyRound } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
@@ -15,7 +15,8 @@ function LoginContent() {
     const { state, startOAuth, handleOAuthCallback, loginWithPasskey } = useAuth();
     const [error, setError] = useState<{ message: string; statusCode?: number } | null>(null);
     const callbackAttempted = useRef(false);
-    const [oauthError, setOauthError] = useState<string | null>(null);
+    // Derived directly from the URL — no effect/setState needed.
+    const oauthError = searchParams.get("error");
     const [callbacking, setCallbacking] = useState(false);
     const [providers, setProviders] = useState<OAuthProvider[]>([]);
     const [registrationEnabled, setRegistrationEnabled] = useState(true);
@@ -25,10 +26,6 @@ function LoginContent() {
     useEffect(() => {
         const code = searchParams.get("code");
         const rawState = searchParams.get("state");
-        const errParam = searchParams.get("error");
-        if (errParam) {
-            setOauthError(errParam);
-        }
         // The state token is formatted as "provider:random_token" by the server
         // If no explicit ?provider= param, extract it from the state
         let provider = searchParams.get("provider");
@@ -43,8 +40,8 @@ function LoginContent() {
             setCallbacking(true);
             // Silently strip query params from URL without triggering React navigation
             window.history.replaceState(null, "", "/auth/login");
-            handleOAuthCallback(provider || "google", code, rawState || undefined).catch((err: any) => {
-                const statusCode = (err as any).statusCode;
+            handleOAuthCallback(provider || "google", code, rawState || undefined).catch((err) => {
+                const statusCode = err instanceof Error ? (err as { statusCode?: number }).statusCode : undefined;
                 setError({
                     message: err instanceof Error ? err.message : t("auth.login.oauth_failed"),
                     statusCode,
@@ -52,7 +49,7 @@ function LoginContent() {
                 setCallbacking(false);
             });
         }
-    }, [searchParams, handleOAuthCallback]);
+    }, [searchParams, handleOAuthCallback, t]);
 
     // Redirect when OAuth is done and master key is verified
     useEffect(() => {
@@ -78,11 +75,14 @@ function LoginContent() {
     // Use getApiUrl() which reads from window.__RUNTIME_CONFIG__ (injected at
     // request time by the server component), rather than process.env which is
     // baked into the client bundle at build time.
-    const [apiUrl, setApiUrl] = useState("");
-
-    useEffect(() => {
-        setApiUrl(getApiUrl());
-    }, []);
+    // `getApiUrl()` reads `window.__RUNTIME_CONFIG__`, which is injected at
+    // request time and never changes. `useSyncExternalStore` reads it without
+    // a synchronous setState inside an effect.
+    const apiUrl = useSyncExternalStore(
+        () => () => { },
+        getApiUrl,
+        () => "",
+    );
 
     if (!apiUrl) {
         return (

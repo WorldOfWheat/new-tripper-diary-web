@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield, Languages } from "lucide-react";
@@ -19,14 +18,17 @@ export function Navbar() {
     const { theme, setTheme } = useTheme();
     const [mobileOpen, setMobileOpen] = useState(false);
     const [isAdmin, setIsAdmin] = useState(false);
-    const [mounted, setMounted] = useState(false);
 
     const isAuth = state.stage === "authenticated";
 
-    // Prevent hydration mismatch for theme-dependent UI
-    useEffect(() => {
-        setMounted(true);
-    }, []);
+    // Prevent hydration mismatch for theme-dependent UI.
+    // `useSyncExternalStore` returns `false` during SSR/hydration and `true`
+    // on the client without a synchronous setState inside an effect.
+    const mounted = useSyncExternalStore(
+        () => () => { },
+        () => true,
+        () => false,
+    );
 
     useEffect(() => {
         if (isAuth) {

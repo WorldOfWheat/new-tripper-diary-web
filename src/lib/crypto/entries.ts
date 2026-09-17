@@ -55,7 +55,7 @@ export const unwrapEntryKey = async (masterKey: Uint8Array, envelope: CipherEnve
       nonce,
       masterKey
     );
-  } catch (error) {
+  } catch {
     throw new Error('Failed to unwrap entry key.');
   }
 };
@@ -105,7 +105,7 @@ export const decryptEntryPayload = async (entryKey: Uint8Array, envelope: Cipher
       nonce,
       entryKey
     );
-  } catch (error) {
+  } catch {
     throw new Error('Failed to decrypt entry payload.');
   }
 };

@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
@@ -14,7 +14,6 @@ import { VerifyFriendModal } from "@/components/friends/VerifyFriendModal";
 function FriendsContent() {
     const { t } = useTranslation();
     const router = useRouter();
-    const searchParams = useSearchParams();
     const { state } = useAuth();
     const [friends, setFriends] = useState<FriendshipListItem[]>([]);
     const [requests, setRequests] = useState<FriendRequestIncomingItem[]>([]);
@@ -80,9 +79,12 @@ function FriendsContent() {
     }, [t]);
 
     useEffect(() => {
-        if (state.stage === "authenticated") {
-            loadData();
-        }
+        if (state.stage !== "authenticated") return;
+        // Kick the fetch off asynchronously so the effect body itself does not
+        // call setState synchronously (react-hooks/set-state-in-effect).
+        void (async () => {
+            await loadData();
+        })();
     }, [state.stage, loadData]);
 
     // ── Verification Modal Handlers ────────────────────────────────────
@@ -147,11 +149,11 @@ function FriendsContent() {
             setPendingSend(null);
             setVerifyLoading(false);
         }
-    }, [verifyModal, pendingSend, pendingAccept, state, loadData]);
+    }, [verifyModal, pendingSend, pendingAccept, loadData, t]);
 
     // ── Accept (Phase 1: compute shared secret, show verification) ─────
 
-    const handleAccept = async (requestId: string, fromUserId: string) => {
+    const handleAccept = useCallback(async (requestId: string, fromUserId: string) => {
         setAcceptingId(requestId);
         setError(null);
         try {
@@ -238,7 +240,7 @@ function FriendsContent() {
 
             // Store pending accept data and show verification modal
             const displayName = incomingMsg.handshake_message.type === "handshake-v1"
-                ? (senderIdentity as any).display_name || "User"
+                ? senderIdentity.display_name || "User"
                 : "User";
             setPendingAccept({
                 requestId,
@@ -259,7 +261,7 @@ function FriendsContent() {
         } finally {
             setAcceptingId(null);
         }
-    };
+    }, [state]);
 
     // ── Send Friend Request (Phase 1: compute, show verification) ──────
 

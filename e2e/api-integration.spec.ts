@@ -215,7 +215,7 @@ test.describe('API integration: entries CRUD', () => {
 
         const list = await request.get(`${API}/api/v1/entries`);
         expect(list.status()).toBe(200);
-        const ids = (await list.json()).entries.map((e: any) => e.entry_id);
+        const ids = (await list.json()).entries.map((e: { entry_id: string }) => e.entry_id);
         expect(ids).toContain(entryId);
 
         const del = await request.delete(`${API}/api/v1/entries/${entryId}`);
@@ -287,7 +287,7 @@ test.describe('API integration: friends', () => {
         });
         expect(search.status()).toBe(200);
         const users = (await search.json()).users;
-        expect(users.some((u: any) => u.user_id === targetUserId)).toBe(true);
+        expect(users.some((u: { user_id: string }) => u.user_id === targetUserId)).toBe(true);
     });
 
     test('friends list starts empty for a new user', async ({ request }) => {

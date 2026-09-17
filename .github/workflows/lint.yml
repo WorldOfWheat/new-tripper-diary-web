@@ -1,0 +1,58 @@
+name: Lint & Typecheck
+
+# NOTE: this repo is `tripper-diary-web` on its own — the workflow lives at
+# the repository root, so all paths below are relative to it (no
+# `tripper-diary-web/` prefix).
+
+on:
+  push:
+    branches: [main, master, develop, develope]
+    paths:
+      - "src/**"
+      - "e2e/**"
+      - "eslint.config.mjs"
+      - "tsconfig.json"
+      - "next.config.ts"
+      - "lighthouserc.js"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/lint.yml"
+  pull_request:
+    paths:
+      - "src/**"
+      - "e2e/**"
+      - "eslint.config.mjs"
+      - "tsconfig.json"
+      - "next.config.ts"
+      - "lighthouserc.js"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/lint.yml"
+  workflow_dispatch:
+
+jobs:
+  lint:
+    name: ESLint & TypeScript
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Run ESLint
+        run: pnpm run lint
+
+      - name: Run TypeScript typecheck
+        run: pnpm exec tsc --noEmit

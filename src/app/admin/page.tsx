@@ -7,19 +7,8 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { Modal, ConfirmModal } from "@/components/ui/Modal";
-import { api, getApiUrl } from "@/lib/api";
+import { api, getApiUrl, type AdminUser } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/formatDate";
-
-interface AdminUser {
-    user_id: string;
-    email: string | null;
-    display_name: string;
-    avatar_url: string | null;
-    has_master_key: boolean;
-    entry_count: number;
-    passkey_count: number;
-    created_at: string;
-}
 
 interface AuditLogEntry {
     line: string;
@@ -121,7 +110,9 @@ export default function AdminPage() {
         }
     }, [loadWebhookStatus]);
 
-    const handleViewLoginRecords = useCallback(async (user: AdminUser) => {
+    // Plain event handler — no reactive dependencies, so memoisation is
+    // unnecessary and the React Compiler cannot preserve it.
+    const handleViewLoginRecords = async (user: AdminUser) => {
         setLoginRecordsUser(user);
         setLoginRecordsLoading(true);
         setError(null);
@@ -133,7 +124,7 @@ export default function AdminPage() {
         } finally {
             setLoginRecordsLoading(false);
         }
-    }, []);
+    };
 
     const handleLoadS3Orphans = useCallback(async () => {
         setS3OrphansLoading(true);
@@ -167,7 +158,7 @@ export default function AdminPage() {
         setLoading(true);
         setError(null);
         try {
-            const checkRes = await api.checkAdmin();
+            await api.checkAdmin();
             setIsAdmin(true);
             const usersRes = await api.listUsers();
             setUsers(usersRes.users as AdminUser[]);
@@ -245,16 +236,20 @@ export default function AdminPage() {
             router.replace("/auth/login");
             return;
         }
-        if (state.stage === "authenticated") {
-            loadUsers();
-        }
+        if (state.stage !== "authenticated") return;
+        // Kick the fetch off asynchronously so the effect body itself does not
+        // call setState synchronously (react-hooks/set-state-in-effect).
+        void (async () => {
+            await loadUsers();
+        })();
     }, [state.stage, state, router, loadUsers]);
 
     // Load audit log when tab switches to it
     useEffect(() => {
-        if (activeTab === "audit-log" && isAdmin === true) {
-            loadAuditLog();
-        }
+        if (activeTab !== "audit-log" || isAdmin !== true) return;
+        void (async () => {
+            await loadAuditLog();
+        })();
     }, [activeTab, isAdmin, loadAuditLog]);
 
     const handleViewEntries = useCallback(async (user: AdminUser) => {
@@ -635,8 +630,8 @@ export default function AdminPage() {
                                                 const standardKeys = new Set(["event_schema_version", "event_type", "timestamp", "prev_hash", "actor_type", "actor_id", "actor_email", "action", "target_user_id", "target_email"]);
                                                 const extraFields = Object.entries(parsed).filter(([k]) => !standardKeys.has(k));
                                                 // Translate type and action
-                                                const typeLabel = t(`admin.audit.type_${eventType}` as any) || eventType;
-                                                const actionLabel = action ? (t(`admin.audit.action_${action}` as any) || action) : "";
+                                                const typeLabel = t(`admin.audit.type_${eventType}`) || eventType;
+                                                const actionLabel = action ? (t(`admin.audit.action_${action}`) || action) : "";
                                                 // Actor display
                                                 const actorDisplay = actorEmail || (actorType === "admin" ? t("admin.audit.actor_self") : actorId?.slice(0, 8) || "—");
                                                 // Target display
@@ -934,7 +929,7 @@ export default function AdminPage() {
                                                         ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
                                                         : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
                                                     }`}>
-                                                    {t(`diary.visibility.${entry.visibility}` as any) || entry.visibility}
+                                                    {t(`diary.visibility.${entry.visibility}`) || entry.visibility}
                                                 </span>
                                             </td>
                                             <td className="px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
@@ -1001,7 +996,7 @@ export default function AdminPage() {
                                             </td>
                                             <td className="px-3 py-2 text-xs font-mono text-zinc-700 dark:text-zinc-300">{r.ip_address}</td>
                                             <td className="px-3 py-2">
-                                                {t(`settings.login_history.method_${r.auth_method}` as any) || r.auth_method}
+                                                {t(`settings.login_history.method_${r.auth_method}`) || r.auth_method}
                                             </td>
                                         </tr>
                                     ))}

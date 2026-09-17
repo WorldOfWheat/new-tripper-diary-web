@@ -1,6 +1,25 @@
 import type { CipherEnvelope } from './crypto/types';
 import { secureStorage } from '@/lib/storage';
 
+/** Runtime config injected by the RuntimeConfig server component. */
+export interface RuntimeConfig {
+  NEXT_PUBLIC_API_URL?: string;
+  APP_VERSION?: string;
+  GIT_HASH?: string;
+}
+
+declare global {
+  interface Window {
+    __RUNTIME_CONFIG__?: RuntimeConfig;
+  }
+}
+
+/** Error augmented with the HTTP status code and backend error code. */
+export interface ApiError extends Error {
+  statusCode?: number;
+  errorCode?: string;
+}
+
 /**
  * Returns the backend API URL with runtime override support.
  *
@@ -17,8 +36,8 @@ export function getApiUrl(): string {
   //     so this works with Docker/k8s runtime env overrides)
   // 2. process.env.API_URL — runtime env (NOT NEXT_PUBLIC_, so NOT inlined at build time)
   // 3. Fallback
-  if (typeof window !== 'undefined' && (window as any).__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
-    return (window as any).__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
+  if (typeof window !== 'undefined' && window.__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
+    return window.__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
   }
   return process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || '';
 }
@@ -66,7 +85,7 @@ function extractValidationMessage(detail: unknown): string | null {
 }
 
 // Safe request wrapper that checks for offline states
-async function request(path: string, options: RequestInit = {}): Promise<any> {
+async function request<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
@@ -94,19 +113,19 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
         extractValidationMessage(detail) ||
         `API error: ${response.status}`;
       const errorCode = detail?.error?.code || detail?.code || "unknown";
-      const err = new Error(errorMsg);
-      (err as any).statusCode = response.status;
-      (err as any).errorCode = errorCode;
+      const err: ApiError = new Error(errorMsg);
+      err.statusCode = response.status;
+      err.errorCode = errorCode;
       throw err;
     }
 
     // Handle 204 No Content
     if (response.status === 204) {
-      return null;
+      return null as T;
     }
 
-    return await response.json();
-  } catch (err: any) {
+    return (await response.json()) as T;
+  } catch (err) {
     // Treat network failure as offline
     if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
       throw new ApiOfflineError();
@@ -272,6 +291,8 @@ export interface ClaimPrekeyResponse {
   signing_public_key_b64: string;
   key_agreement_public_key_b64: string;
   one_time_prekey: Prekey;
+  /** Present on the identity endpoint; absent on the claim endpoint. */
+  display_name?: string;
 }
 
 // Entries
@@ -298,6 +319,10 @@ export interface ApiEntryDetail {
   visibility?: string;
   created_at: string;
   updated_at: string;
+  /** Present when the entry belongs to another user (shared/friend entry). */
+  owner?: { user_id: string; display_name?: string } | null;
+  /** Present on the current user's own entries. */
+  user_id?: string;
   entry_key_wrapped_by_master?: CipherEnvelope | null;
   payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: {
@@ -502,6 +527,68 @@ export interface StatusOk {
   status: string;
 }
 
+// Admin
+export interface AdminUser {
+  user_id: string;
+  email: string | null;
+  display_name: string;
+  avatar_url: string | null;
+  has_master_key: boolean;
+  entry_count: number;
+  passkey_count: number;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// WebAuthn (passkey) JSON types — the base64url-encoded shapes the browser
+// exchanges with the server, as opposed to the ArrayBuffer-based DOM types.
+// ---------------------------------------------------------------------------
+
+export interface PublicKeyCredentialCreationOptionsJSON {
+  rp: { id?: string; name: string };
+  user: { id: string; name: string; displayName: string };
+  challenge: string;
+  pubKeyCredParams: { type: PublicKeyCredentialType; alg: number }[];
+  timeout?: number;
+  excludeCredentials?: { id: string; type: PublicKeyCredentialType; transports?: string[] }[];
+  authenticatorSelection?: Record<string, unknown>;
+  attestation?: AttestationConveyancePreference;
+}
+
+export interface PublicKeyCredentialRequestOptionsJSON {
+  challenge: string;
+  timeout?: number;
+  rpId?: string;
+  allowCredentials?: { id: string; type: PublicKeyCredentialType; transports?: string[] }[];
+  userVerification?: UserVerificationRequirement;
+}
+
+export interface RegistrationCredentialJSON {
+  id: string;
+  rawId: string;
+  type: PublicKeyCredentialType;
+  response: {
+    clientDataJSON: string;
+    attestationObject: string;
+  };
+  clientExtensionResults?: AuthenticationExtensionsClientOutputs;
+  transports?: string[];
+  displayName?: string;
+}
+
+export interface AuthenticationCredentialJSON {
+  id: string;
+  rawId: string;
+  type: PublicKeyCredentialType;
+  response: {
+    clientDataJSON: string;
+    authenticatorData: string;
+    signature: string;
+    userHandle?: string | null;
+  };
+  clientExtensionResults?: AuthenticationExtensionsClientOutputs;
+}
+
 // ---------------------------------------------------------------------------
 // API client
 // ---------------------------------------------------------------------------
@@ -584,7 +671,7 @@ export const api = {
   },
 
   /** Begin passkey registration — returns creation options for the browser */
-  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: any }> => {
+  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: PublicKeyCredentialCreationOptionsJSON }> => {
     return request('/auth/passkey/register/begin', {
       method: 'POST',
       body: JSON.stringify({ display_name: displayName || 'My Passkey' }),
@@ -592,7 +679,7 @@ export const api = {
   },
 
   /** Complete passkey registration — send the browser's credential response */
-  passkeyRegisterComplete: async (credential: any): Promise<{ status: string }> => {
+  passkeyRegisterComplete: async (credential: RegistrationCredentialJSON): Promise<{ status: string }> => {
     return request('/auth/passkey/register/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),
@@ -600,14 +687,14 @@ export const api = {
   },
 
   /** Begin passkey login — returns challenge options for the browser */
-  passkeyLoginBegin: async (): Promise<{ challenge_id: string; request_options: any }> => {
+  passkeyLoginBegin: async (): Promise<{ challenge_id: string; request_options: PublicKeyCredentialRequestOptionsJSON }> => {
     return request('/auth/passkey/login/begin', {
       method: 'POST',
     });
   },
 
   /** Complete passkey login — send the browser's credential response, get JWT tokens */
-  passkeyLoginComplete: async (credential: any): Promise<OAuthCallbackResponse> => {
+  passkeyLoginComplete: async (credential: AuthenticationCredentialJSON): Promise<OAuthCallbackResponse> => {
     return request('/auth/passkey/login/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),
@@ -955,7 +1042,7 @@ export const api = {
   },
 
   /** List all users (admin only) */
-  listUsers: async (): Promise<{ users: any[] }> => {
+  listUsers: async (): Promise<{ users: AdminUser[] }> => {
     return request('/admin/users');
   },
 
@@ -1069,7 +1156,7 @@ export const api = {
         throw new Error(`Health check failed: ${response.status}`);
       }
       return await response.json();
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
         throw new ApiOfflineError();
       }

@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import sodium from 'libsodium-wrappers-sumo';
 
 import {
     generateIdentityKeys,
@@ -20,13 +19,11 @@ import {
 import {
     performSenderKeyAgreement,
     performReceiverKeyAgreement,
-    encryptEntryKeyForFriend,
-    decryptEntryKeyFromFriend,
     encryptWithSharedSecret,
     decryptWithSharedSecret,
 } from '../friends';
 import { setupMasterKey } from '../masterKey';
-import { fromBase64, fromString, ready, toBase64, toString } from '../utils';
+import { fromString, ready, toBase64, toString } from '../utils';
 import type { CipherEnvelope } from '../types';
 
 /**

@@ -717,7 +717,7 @@ function EditorContent() {
                                     />
                                     <button
                                         onClick={(e) => { e.stopPropagation(); removeImage(i); }}
-                                        className="absolute top-2 right-2 p-1 bg-black/50 rounded-full text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                                        className="absolute top-2 right-2 p-2.5 bg-black/50 rounded-full text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-opacity"
                                         aria-label={`Remove ${img.name}`}
                                     >
                                         <X className="h-4 w-4" />

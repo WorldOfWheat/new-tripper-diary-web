@@ -17,6 +17,34 @@ export default defineConfig({
         {
             name: 'chromium',
             use: { ...devices['Desktop Chrome'] },
+            testIgnore: /responsive\.spec\.ts/,
+        },
+        // ── Mobile device emulation (RWD) ─────────────────────────────
+        // These run the responsive.spec.ts suite against real device
+        // profiles (viewport + userAgent + hasTouch + deviceScaleFactor).
+        // `hasTouch: true` is what makes hover-only UI fail, which is the
+        // whole point of testing on these profiles.
+        {
+            name: 'mobile-chrome',
+            use: { ...devices['Pixel 7'] },
+            testMatch: /responsive\.spec\.ts/,
+        },
+        {
+            name: 'mobile-safari',
+            use: { ...devices['iPhone 14'] },
+            testMatch: /responsive\.spec\.ts/,
+        },
+        {
+            // Narrowest mainstream Android — catches 320-360px overflow.
+            name: 'mobile-small',
+            use: { ...devices['Galaxy S5'] },
+            testMatch: /responsive\.spec\.ts/,
+        },
+        {
+            // Tablet breakpoint (md: 768px boundary).
+            name: 'tablet',
+            use: { ...devices['iPad Mini'] },
+            testMatch: /responsive\.spec\.ts/,
         },
         {
             // Pure API integration tests — no browser needed.

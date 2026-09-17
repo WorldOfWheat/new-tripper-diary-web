@@ -1,0 +1,135 @@
+name: RWD Tests
+
+# NOTE: this repo is `tripper-diary-web` on its own — the workflow lives at
+# the repository root, so all paths below are relative to it (no
+# `tripper-diary-web/` prefix). The Playwright config starts the backend via
+# `cd ../tripper-diary-server`, which only resolves when both projects are
+# checked out side by side. If the backend is not present, the responsive
+# suite still runs because it mocks every `/api/v1/**` call.
+
+on:
+  push:
+    branches: [main, master, develop, develope]
+    paths:
+      - "e2e/**"
+      - "src/**"
+      - "playwright.config.ts"
+      - "lighthouserc.js"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/rwd-tests.yml"
+  pull_request:
+    paths:
+      - "e2e/**"
+      - "src/**"
+      - "playwright.config.ts"
+      - "lighthouserc.js"
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - ".github/workflows/rwd-tests.yml"
+  workflow_dispatch:
+
+jobs:
+  # ───────────────────────────────────────────────────────────────────
+  # 方案 A + B — Playwright mobile device emulation & breakpoint scan
+  # ───────────────────────────────────────────────────────────────────
+  responsive:
+    name: Responsive (${{ matrix.project }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [mobile-chrome, mobile-safari, mobile-small, tablet]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # mobile-chrome / mobile-small / tablet are Chromium-based;
+      # mobile-safari (iPhone 14) needs WebKit.
+      - name: Install Playwright browsers
+        run: pnpm exec playwright install --with-deps chromium webkit
+
+      - name: Run responsive tests
+        run: pnpm exec playwright test --project=${{ matrix.project }}
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+
+      - name: Upload Playwright report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-${{ matrix.project }}
+          path: playwright-report/
+          retention-days: 14
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results-${{ matrix.project }}
+          path: test-results/
+          retention-days: 14
+
+  # ───────────────────────────────────────────────────────────────────
+  # 方案 E — Lighthouse CI mobile performance & accessibility budget
+  # ───────────────────────────────────────────────────────────────────
+  lighthouse:
+    name: Lighthouse (mobile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # lighthouserc.js reuses Playwright's Chromium via resolveChromePath(),
+      # so install it here too (no separate Chrome download needed).
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Build production bundle
+        run: pnpm run build
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8000
+          NEXT_PUBLIC_APP_URL: http://localhost:3000
+
+      - name: Run Lighthouse CI
+        run: pnpm exec lhci autorun
+        env:
+          LHCI_BUILD_CONTEXT__CURRENT_HASH: ${{ github.sha }}
+          LHCI_BUILD_CONTEXT__CURRENT_BRANCH: ${{ github.head_ref || github.ref_name }}
+          LHCI_BUILD_CONTEXT__GITHUB_REPO_SLUG: ${{ github.repository }}
+
+      - name: Upload Lighthouse reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lighthouse-report
+          path: .lighthouseci/
+          retention-days: 14

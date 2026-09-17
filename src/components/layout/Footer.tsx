@@ -44,13 +44,13 @@ export function Footer() {
                     <nav className="flex items-center gap-6" aria-label="Footer navigation">
                         <Link
                             href="/help"
-                            className="text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
                         >
                             {t("nav.help")}
                         </Link>
                         <Link
                             href="/about"
-                            className="text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
                         >
                             {t("nav.about")}
                         </Link>
@@ -58,14 +58,14 @@ export function Footer() {
                     <div className="flex items-center gap-4">
                         <Link
                             href="/about"
-                            className="text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
                             aria-label={t("nav.about")}
                         >
                             <Info className="h-5 w-5" />
                         </Link>
                         <a
                             href="mailto:4b2g0003@stust.edu.tw"
-                            className="text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
                             aria-label={t("about.author.email")}
                         >
                             <Mail className="h-5 w-5" />

@@ -199,9 +199,9 @@ export default function DiaryListPage() {
                         />
                     </div>
                     {/* Actions row: filter + sort + actions */}
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                         {/* Filter group */}
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center justify-between gap-1 sm:justify-start">
                             <Button
                                 variant={filter === "all" ? "primary" : "ghost"}
                                 size="sm"
@@ -230,7 +230,7 @@ export default function DiaryListPage() {
                         {/* Separator on larger screens */}
                         <div className="hidden sm:block w-px h-6 bg-zinc-200 dark:bg-zinc-700 mx-1" />
                         {/* Action buttons group */}
-                        <div className="flex items-center gap-2 flex-1 justify-start sm:justify-end">
+                        <div className="flex items-center gap-2 sm:flex-1 sm:justify-end">
                             <Button
                                 variant="primary"
                                 size="sm"

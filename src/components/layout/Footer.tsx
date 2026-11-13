@@ -9,9 +9,15 @@ import type { RuntimeConfig } from "@/lib/api";
 // Runtime config is injected by a server component and never changes after
 // load, so the store never notifies subscribers.
 const subscribe = () => () => { };
+// `useSyncExternalStore` requires getSnapshot/getServerSnapshot to return a
+// cached value; returning a fresh object on every call triggers an infinite
+// render loop (React warns about this).
+const EMPTY_RUNTIME_CONFIG: RuntimeConfig = {};
 const getRuntimeConfig = (): RuntimeConfig =>
-    typeof window === "undefined" ? {} : (window.__RUNTIME_CONFIG__ ?? {});
-const getServerRuntimeConfig = (): RuntimeConfig => ({});
+    typeof window === "undefined"
+        ? EMPTY_RUNTIME_CONFIG
+        : (window.__RUNTIME_CONFIG__ ?? EMPTY_RUNTIME_CONFIG);
+const getServerRuntimeConfig = (): RuntimeConfig => EMPTY_RUNTIME_CONFIG;
 
 export function Footer() {
     const { t } = useTranslation();
@@ -33,7 +39,7 @@ export function Footer() {
         >
             <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
                 <div className="flex flex-col items-center gap-4 sm:flex-row sm:justify-between">
-                    <div className="flex items-center gap-3 text-sm text-zinc-500 dark:text-zinc-400">
+                    <div className="flex flex-col items-center gap-2 text-sm text-zinc-500 dark:text-zinc-400 sm:flex-row sm:items-center sm:gap-3">
                         <span>{t("footer.copyright", { year })}</span>
                         {appVersion && (
                             <span

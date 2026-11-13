@@ -60,7 +60,7 @@ export function Navbar() {
     return (
         <header className="sticky top-0 z-40 border-b border-purple-200/50 dark:border-purple-800/30 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-                <div className="flex h-16 items-center justify-between">
+                <div className="flex flex-col items-start gap-2 py-3 sm:h-16 sm:flex-row sm:items-center sm:justify-between sm:gap-0 sm:py-0">
                     {/* Logo */}
                     <Link href="/" className="flex items-center gap-2 group" aria-label={t("app.name")}>
                         <PsychedelicLogo size={32} />
@@ -90,7 +90,7 @@ export function Navbar() {
                     </nav>
 
                     {/* Right side */}
-                    <div className="flex items-center gap-1">
+                    <div className="flex w-full items-center justify-end gap-1 sm:w-auto sm:justify-start">
                         {/* Language toggle */}
                         <button
                             onClick={() => {

@@ -206,12 +206,12 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
     return (
         <>
             <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
-                <div className="flex items-center gap-3 mb-4">
-                    <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
+                <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
+                    <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-amber-500/20 flex items-center justify-center">
                         <KeyRound className="h-5 w-5 text-amber-300" />
                     </div>
-                    <div>
-                        <h2 className="text-lg font-semibold text-white">{t("settings.master_key.title")}</h2>
+                    <div className="min-w-0">
+                        <h2 className="text-base font-semibold text-white sm:text-lg">{t("settings.master_key.title")}</h2>
                         <p className="text-sm text-white/50">{t("settings.master_key.desc")}</p>
                     </div>
                 </div>
@@ -496,12 +496,12 @@ export default function SettingsPage() {
 
                 {/* Account Info Card */}
                 <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
-                    <div className="flex items-center gap-3 mb-4">
-                        <div className="h-10 w-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
+                    <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
+                        <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-purple-500/20 flex items-center justify-center">
                             <User className="h-5 w-5 text-purple-300" />
                         </div>
-                        <div>
-                            <h2 className="text-lg font-semibold text-white">{t("settings.account.title")}</h2>
+                        <div className="min-w-0">
+                            <h2 className="text-base font-semibold text-white sm:text-lg">{t("settings.account.title")}</h2>
                             <p className="text-sm text-white/50">{t("settings.account.desc")}</p>
                         </div>
                     </div>
@@ -519,12 +519,12 @@ export default function SettingsPage() {
 
                 {/* Passkey Management Card */}
                 <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
-                    <div className="flex items-center gap-3 mb-4">
-                        <div className="h-10 w-10 rounded-lg bg-cyan-500/20 flex items-center justify-center">
+                    <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
+                        <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-cyan-500/20 flex items-center justify-center">
                             <Fingerprint className="h-5 w-5 text-cyan-300" />
                         </div>
-                        <div>
-                            <h2 className="text-lg font-semibold text-white">{t("settings.passkey.title")}</h2>
+                        <div className="min-w-0">
+                            <h2 className="text-base font-semibold text-white sm:text-lg">{t("settings.passkey.title")}</h2>
                             <p className="text-sm text-white/50">{t("settings.passkey.desc")}</p>
                         </div>
                     </div>
@@ -587,12 +587,12 @@ export default function SettingsPage() {
 
                 {/* Telegram Notification Card */}
                 <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
-                    <div className="flex items-center gap-3 mb-4">
-                        <div className="h-10 w-10 rounded-lg bg-sky-500/20 flex items-center justify-center">
+                    <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
+                        <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-sky-500/20 flex items-center justify-center">
                             <MessageCircle className="h-5 w-5 text-sky-300" />
                         </div>
-                        <div>
-                            <h2 className="text-lg font-semibold text-white">{t("settings.telegram.title")}</h2>
+                        <div className="min-w-0">
+                            <h2 className="text-base font-semibold text-white sm:text-lg">{t("settings.telegram.title")}</h2>
                             <p className="text-sm text-white/50">{t("settings.telegram.desc")}</p>
                         </div>
                     </div>
@@ -693,12 +693,12 @@ export default function SettingsPage() {
 
                 {/* Login History Card */}
                 <div className="card-glass border border-white/20 rounded-2xl p-6">
-                    <div className="flex items-center gap-3 mb-4">
-                        <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
+                    <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
+                        <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-amber-500/20 flex items-center justify-center">
                             <History className="h-5 w-5 text-amber-300" />
                         </div>
-                        <div>
-                            <h2 className="text-lg font-semibold text-white">{t("settings.login_history.title")}</h2>
+                        <div className="min-w-0">
+                            <h2 className="text-base font-semibold text-white sm:text-lg">{t("settings.login_history.title")}</h2>
                             <p className="text-sm text-white/50">{t("settings.login_history.desc")}</p>
                         </div>
                     </div>

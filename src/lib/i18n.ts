@@ -219,6 +219,7 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.telegram.code_expired': '驗證碼已過期',
     'settings.telegram.unlink_confirm': '確定要解除 Telegram 綁定嗎？解除後將不再收到登入通知。',
     'settings.telegram.unlink_success': '已成功解除 Telegram 綁定',
+    'settings.master_key.title': '更改主密鑰',
     'settings.master_key.desc': '重新設定您的主密碼，並重新加密您的加密身分私鑰。',
     'settings.master_key.current_password': '目前主密碼',
     'settings.master_key.new_password': '新主密碼',

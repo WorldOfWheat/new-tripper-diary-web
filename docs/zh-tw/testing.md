@@ -113,6 +113,13 @@ pnpm lighthouse
 
 設定在 `lighthouserc.js`；稽核行動效能、無障礙與觸控目標大小。
 
+## CI
+
+`.github/workflows/lint.yml` 在每次 push/PR 執行 ESLint、`tsc --noEmit`、
+Vitest 與正式 build。`release.yml` 在版本 tag 上執行相同檢查後建立 GitHub
+release。Playwright API/e2e 仍需同層的 backend checkout，請在兩個 repo 都可取得
+的環境中作為 release gate 執行。
+
 ## 設定注意事項
 
 - `playwright.config.ts` 使用 `workers: 1` 與 `fullyParallel: false`，因為套件共用

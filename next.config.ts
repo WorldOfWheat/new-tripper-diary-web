@@ -49,6 +49,21 @@ const nextConfig: NextConfig = {
   async headers() {
     const apiUrl = process.env.API_URL || "";
     const apiPort = apiUrl ? new URL(apiUrl).origin : "";
+    // Next.js needs unsafe-inline for hydration; unsafe-eval is only required
+    // by the dev server/HMR. Production keeps wasm-unsafe-eval for libsodium.
+    const isDev = process.env.NODE_ENV !== "production";
+    const scriptSrc = isDev
+      ? "'self' 'unsafe-inline' 'unsafe-eval'"
+      : "'self' 'unsafe-inline' 'wasm-unsafe-eval'";
+    const connectSrc = [
+      "'self'",
+      apiPort,
+      isDev ? "http://localhost:8000" : "",
+      // Presigned S3/MinIO URLs live on an origin chosen at deploy time.
+      "https:",
+    ]
+      .filter(Boolean)
+      .join(" ");
 
     return [
       {
@@ -70,13 +85,12 @@ const nextConfig: NextConfig = {
             key: "Content-Security-Policy",
             value: [
               "default-src 'self'",
-              // Next.js needs unsafe-inline/unsafe-eval for hydration and dev HMR
-              "script-src 'self' 'unsafe-inline' 'unsafe-eval'",
+              `script-src ${scriptSrc}`,
               "style-src 'self' 'unsafe-inline'",
               // Allow images from any HTTPS source (S3/MinIO/presigned URLs)
               "img-src 'self' data: blob: https:",
-              // Allow API calls to our backend + any HTTPS (S3 presigned URLs)
-              `connect-src 'self'${apiPort ? ` ${apiPort}` : ""} http://localhost:8000 https:`,
+              // Allow API calls to our backend + HTTPS (S3 presigned URLs)
+              `connect-src ${connectSrc}`,
               // Block everything else
               "frame-src 'none'",
               "object-src 'none'",

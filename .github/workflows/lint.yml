@@ -56,3 +56,9 @@ jobs:
 
       - name: Run TypeScript typecheck
         run: pnpm exec tsc --noEmit
+
+      - name: Run unit tests
+        run: pnpm test
+
+      - name: Build production bundle
+        run: pnpm build

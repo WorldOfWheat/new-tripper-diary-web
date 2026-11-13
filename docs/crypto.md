@@ -99,6 +99,20 @@ so older accounts still work.
 
 ## Friend handshake (X3DH-style)
 
+```mermaid
+sequenceDiagram
+    participant A as Sender
+    participant S as Server
+    participant B as Recipient
+    A->>S: POST /prekeys/claim (B)
+    S-->>A: IK_B + one-time OPK_B
+    A->>A: derive sharedSecret, encrypt greeting, sign ephemeral key
+    A->>S: POST /friends/requests (+ handshake message)
+    S-->>B: GET incoming request / handshake messages
+    B->>B: derive same secret, verify Ed25519 signature
+    B-->>A: compare 6-word safety code out-of-band
+```
+
 `performSenderKeyAgreement()` (initiator) with the recipient's identity
 agreement key `IK_B` and claimed one-time prekey `OPK_B`:
 
@@ -169,6 +183,21 @@ friend. The receiver gets 404. This is covered by
 `e2e/friends-integration.spec.ts` and is intentionally asserted as current
 (undesired) behaviour.
 
+## Data recovery, export, and deletion
+
+- **No Master Password recovery.** The Master Key is derived from the password
+  and never stored server-side. If the password and all unlocked devices are
+  lost, encrypted entries are unrecoverable.
+- **Export is plaintext.** The ZIP archive produced by `exportArchive.ts` is
+  decrypted on the device. It is outside the E2EE boundary; treat it as
+  sensitive data and do not upload it to shared storage.
+- **Deletion.** Deleting an entry removes its metadata and objects from the
+  server, but copies in local exports, browser downloads, or operator backups
+  are not automatically removed.
+- **New device.** The wrapped identity bundle, prekey private keys, and friend
+  secrets can be restored from the server after entering the Master Password;
+  IndexedDB does not need to survive.
+
 ## Threat model
 
 | Attacker capability | Mitigation |
@@ -179,6 +208,8 @@ friend. The receiver gets 404. This is covered by
 | Replays/tampers with handshake | Signature verification + AEAD authentication |
 | Clears local storage / new device | Wrapped identity bundle and friend secrets restore from server |
 | Steals a signed-in browser | Limited to the in-memory Master Key lifetime; not defended against — use device security and logout |
+| Injects script into the app (XSS) | Production CSP drops `unsafe-eval`; the Master Key is still readable while unlocked, so dependency and output hygiene matter |
+| Compromises the web deployment | Can serve malicious JS; E2EE does not protect against a malicious client. Pin images, review changes, and use integrity controls for releases |
 
 The server can still observe metadata (who talks to whom, entry sizes and
 dates), drop messages, and deny service. It cannot read diary content or entry

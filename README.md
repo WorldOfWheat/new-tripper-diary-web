@@ -30,7 +30,7 @@ All encryption, decryption, and key management happens in the browser using the 
 - **Entry sharing** — share encrypted entry keys with friends
 - **Public wall** — browse public entries from all users
 - **Friends wall** — browse friends' entries
-- **Bulk import & export** — import entries from files, export all diaries as a ZIP
+- **Bulk import & export** — import entries from files, export all diaries as a ZIP (the archive is **plaintext**; protect it)
 - **Dark mode** — system-aware theme toggle
 - **Responsive** — mobile-first design with psychedelic UI theme
 - **I18n** — English and Traditional Chinese (zh-TW)
@@ -124,7 +124,7 @@ tripper-diary-web/
 ├── playwright.config.ts        # Playwright projects (api, chromium, RWD devices)
 ├── lighthouserc.js             # Lighthouse CI configuration
 ├── RWD_TESTING.md              # Responsive testing strategy
-├── package.json                # v0.1.0
+├── package.json                # v1.0.0
 └── README.md
 ```
 
@@ -136,7 +136,10 @@ tripper-diary-web/
 | [docs/crypto.md](docs/crypto.md) | E2EE primitives, key hierarchy, X3DH handshake, safety codes, threat model |
 | [docs/testing.md](docs/testing.md) | Vitest, Playwright API/e2e, RWD profiles, Lighthouse |
 | [docs/development.md](docs/development.md) | Local setup, scripts, environment, Docker builds, troubleshooting |
-| [docs/zh-tw/](docs/zh-tw/architecture.md) | 繁體中文（zh-TW）：[架構](docs/zh-tw/architecture.md)、[密碼學](docs/zh-tw/crypto.md)、[測試](docs/zh-tw/testing.md)、[開發](docs/zh-tw/development.md) |
+| [docs/deployment.md](docs/deployment.md) | Production builds, runtime config, browser support, S3 CORS, CSP, release checks |
+| [SECURITY.md](SECURITY.md) | Vulnerability reporting, security boundaries, known limitations |
+| [CHANGELOG.md](CHANGELOG.md) | Release history and known issues |
+| [docs/zh-tw/](docs/zh-tw/architecture.md) | 繁體中文（zh-TW）：[架構](docs/zh-tw/architecture.md)、[密碼學](docs/zh-tw/crypto.md)、[測試](docs/zh-tw/testing.md)、[開發](docs/zh-tw/development.md)、[部署](docs/zh-tw/deployment.md) |
 | [RWD_TESTING.md](RWD_TESTING.md) | Detailed responsive testing guide |
 
 ## Scripts
@@ -241,8 +244,9 @@ The friend and sharing suites are the most valuable tests in the repo because
 they assert security properties, not just HTTP status codes:
 
 - **Safety codes match on both sides.** Both parties independently derive the
-  same 6-word code from `SHA256(sorted(pkA, pkB) || sharedSecret)`. This is what
-  protects users against a malicious server swapping identity keys.
+  same 6-word code from `BLAKE2b-256(sorted(pkA, pkB) || sharedSecret)` (the
+  `verifyFriend.ts` implementation uses libsodium `crypto_generichash`). This is
+  what protects users against a malicious server swapping identity keys.
 - **Tampering is detected.** If the server substitutes an identity key, the
   derived safety codes differ — the test asserts they are *not* equal.
 - **Bad signatures are rejected.** A handshake signed by the wrong identity
@@ -263,6 +267,19 @@ they assert security properties, not just HTTP status codes:
 > the server holds only the owner's master-key-wrapped copy and cannot re-wrap
 > it. See `app/api/entries.py`. If the auto-share-on-accept fix is implemented,
 > **this test must be inverted** to assert success.
+
+## Known limitations
+
+- **A forgotten Master Password cannot be recovered.** The backend never sees
+  the Master Key or plaintext, so there is no server-side recovery path.
+- **ZIP export is plaintext.** Anything exported through the settings page is
+  decrypted on the device; store and delete the archive carefully.
+- A `friends`-visibility entry created before the friendship (and without a
+  `Share` record) returns 404 to the friend because the server cannot re-wrap
+  the owner's master-key-wrapped entry key.
+- The client keeps the Master Key in memory and cached in IndexedDB for 30
+  minutes. XSS or a compromised browser can read it during that window; the
+  production CSP reduces, but does not eliminate, this risk.
 
 ## E2EE Architecture (Client-Side)
 
@@ -299,4 +316,4 @@ docker run -e NEXT_PUBLIC_API_URL=http://your-api:8000 -p 3000:3000 tripper-diar
 
 ## License
 
-Private — internal project.
+Proprietary — internal use only. See [LICENSE](LICENSE).

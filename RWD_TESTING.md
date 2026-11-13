@@ -169,10 +169,20 @@ Lighthouse 效能項目仍以預算（budget）方式在 CI 中把關。
 
 ## CI 整合
 
-[`.github/workflows/rwd-tests.yml`](.github/workflows/rwd-tests.yml) 包含兩個 job：
+1.0.0 沒有獨立的 RWD workflow。`.github/workflows/lint.yml` 只跑 ESLint、
+TypeScript、Vitest 與 production build；`.github/workflows/release.yml` 在版本
+tag 上重跑同一組檢查。RWD 與 Lighthouse 目前是**發版前在本機或 release gate
+環境手動執行**：
 
-1. **responsive** — 矩陣策略跑 4 個裝置 project，上傳 Playwright 報告
-2. **lighthouse** — 建置 production bundle 後跑 `lhci autorun`，上傳報告
+```bash
+pnpm test:rwd
+pnpm lighthouse
+```
+
+若要在 CI 恢復 RWD job，建議新增 workflow 並注意以下事項：
+
+1. `responsive` — 矩陣策略跑 4 個裝置 project，上傳 Playwright 報告
+2. `lighthouse` — 建置 production bundle 後跑 `lhci autorun`，上傳報告
 
 觸發條件：push 到 main/master/develop/develope、PR、手動 dispatch。
 
@@ -202,21 +212,8 @@ command: 'cd ../tripper-diary-server && ENV=TEST uv run uvicorn ...'
   呼叫**，不依賴真實後端，因此測試本身仍可執行
 
 若要在 CI 完整跑 `api` / `friends-integration` project（這兩個**需要**真實
-後端），必須在 workflow 加入：
-
-```yaml
-- name: Checkout backend
-  uses: actions/checkout@v4
-  with:
-    repository: <owner>/tripper-diary-server
-    path: tripper-diary-server
-
-- uses: astral-sh/setup-uv@v5
-  with:
-    python-version: "3.14"
-```
-
-並注意 `uv` 需先安裝（GitHub runner 預設沒有）。
+後端），必須在 workflow 加入 backend checkout 與 uv 安裝。`responsive.spec.ts`
+則不需要後端。
 
 ### 瀏覽器需求
 

@@ -90,6 +90,20 @@ Master Key 衍生），因此舊帳號仍可運作。
 
 ## 好友 handshake（X3DH 風格）
 
+```mermaid
+sequenceDiagram
+    participant A as 發送者
+    participant S as 伺服器
+    participant B as 接收者
+    A->>S: POST /prekeys/claim (B)
+    S-->>A: IK_B + 一次性 OPK_B
+    A->>A: 推導 sharedSecret、加密 greeting、簽署 ephemeral key
+    A->>S: POST /friends/requests（含 handshake message）
+    S-->>B: GET incoming request / handshake messages
+    B->>B: 推導相同 secret、驗證 Ed25519 簽章
+    B-->>A: 離線比對 6 字安全碼
+```
+
 `performSenderKeyAgreement()`（發起方）使用收件者的身分協議金鑰 `IK_B` 與已領取的
 一次性 prekey `OPK_B`：
 
@@ -150,6 +164,17 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 包裝的副本，無法為朋友重新包裝。接收者會得到 404。這由
 `e2e/friends-integration.spec.ts` 涵蓋，且刻意斷言為目前（不理想）的行為。
 
+## 資料救援、匯出與刪除
+
+- **Master Password 無法復原。** Master Key 由密碼衍生且從未存到伺服器；若密碼與
+  所有已解鎖裝置都遺失，加密日記將無法取回。
+- **匯出為明文。** `exportArchive.ts` 產生的 ZIP 是在裝置上解密後的內容，已離開
+  E2EE 邊界；請視為敏感資料，不要上傳到共享儲存。
+- **刪除。** 刪除日記會移除伺服器上的中介資料與物件，但本機匯出、瀏覽器下載或
+  營運備份中的副本不會自動消失。
+- **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle、prekey 私鑰與朋友
+  共享密鑰可從伺服器還原，不依賴原本的 IndexedDB。
+
 ## 威脅模型
 
 | 攻擊者能力 | 緩解方式 |
@@ -160,6 +185,8 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 | 重放/竄改 handshake | 簽章驗證 + AEAD 認證 |
 | 清除本機儲存 / 換裝置 | 包裝後的身分 bundle 與朋友密鑰可從伺服器還原 |
 | 竊取已登入的瀏覽器 | 僅限於記憶體中的 Master Key 生命週期；此情境未防禦——請依賴裝置安全與登出 |
+| 對應用注入腳本（XSS） | 正式環境 CSP 移除 `unsafe-eval`，但解鎖期間 Master Key 仍可被讀取；需注意依賴與輸出安全 |
+| 入侵前端部署 | 可提供惡意 JS；E2EE 無法防禦惡意 client。請固定 image、審查變更並使用 release 完整性控制 |
 
 伺服器仍可觀察中介資料（誰與誰通訊、日記大小與日期）、丟棄訊息與阻斷服務，但無法
 讀取日記內容或 entry key。

@@ -105,10 +105,12 @@ async function request<T = unknown>(path: string, options: RequestInit = {}): Pr
 
     if (!response.ok) {
       const errBody = await response.json().catch(() => ({}));
-      // FastAPI wraps errors in detail: { detail: { error: { code, message } } }
-      const detail = errBody?.detail || errBody;
+      // Current backend: { error: { code, message } }
+      // Legacy/transitional: { detail: "message" } or { detail: { error: ... } }
+      const detail = errBody?.error ? errBody : (errBody?.detail ?? errBody);
       const errorMsg =
         detail?.error?.message ||
+        (typeof detail === "string" ? detail : undefined) ||
         detail?.message ||
         extractValidationMessage(detail) ||
         `API error: ${response.status}`;

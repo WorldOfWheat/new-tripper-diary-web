@@ -7,10 +7,8 @@ import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/mas
 import {
     decryptPrivateKey,
     generateIdentityKeys,
-    resolveIdentityBundleFromWrapped,
     unwrapIdentityPrivateKeys,
     wrapIdentityPrivateKeys,
-    type StoredPrekey,
 } from "@/lib/crypto/identity";
 import { fromBase64, toBase64 } from "@/lib/crypto/utils";
 import type { CipherEnvelope, Prekey } from "@/lib/crypto/types";

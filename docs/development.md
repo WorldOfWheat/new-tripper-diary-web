@@ -91,9 +91,11 @@ docker build -t tripper-diary-web .
 docker run -e NEXT_PUBLIC_API_URL=http://your-api:8000 -p 3000:3000 tripper-diary-web
 ```
 
-The `Dockerfile` is a multi-stage production build; `docker-entrypoint.sh`
-prepares runtime configuration. Prefer passing `API_URL` for true runtime
-overrides on Docker/k8s — `NEXT_PUBLIC_*` values are baked in at build time.
+The `Dockerfile` is a multi-stage production build. `docker-entrypoint.sh` is a
+no-op `exec "$@"` wrapper; runtime overrides work because the `RuntimeConfig`
+server component reads `process.env.API_URL` / `NEXT_PUBLIC_API_URL` on each
+request. Prefer passing `API_URL` for true runtime overrides on Docker/k8s —
+`NEXT_PUBLIC_*` values are baked in at build time.
 
 ## Code layout conventions
 
@@ -106,6 +108,21 @@ overrides on Docker/k8s — `NEXT_PUBLIC_*` values are baked in at build time.
 - User-visible strings go through `src/lib/i18n.ts` (`t()` / `useTranslation()`);
   both `en` and `zh-TW` entries are required.
 - Storage goes through `src/lib/storage.ts` (`secureStorage`), not raw IndexedDB.
+
+## Browser support
+
+The app requires Web Crypto, IndexedDB, and WebAssembly (libsodium):
+
+| Browser | Minimum |
+| ------- | ------- |
+| Chrome / Edge (Chromium) | 111+ |
+| Firefox | 111+ |
+| Safari / iOS Safari | 16.4+ |
+| Android Chrome | 111+ |
+
+Passkeys additionally require a platform authenticator and a secure context
+(HTTPS, or `localhost` for development). See
+[deployment.md](deployment.md) for production CSP and S3 CORS requirements.
 
 ## Linting and type checks
 

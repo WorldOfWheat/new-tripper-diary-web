@@ -123,6 +123,14 @@ pnpm lighthouse
 Configured in `lighthouserc.js`; audits mobile performance, accessibility, and
 touch-target sizes.
 
+## CI
+
+`.github/workflows/lint.yml` runs ESLint, `tsc --noEmit`, Vitest, and a
+production build on every push/PR. `release.yml` runs the same checks on version
+tags before creating a GitHub release. Playwright API/e2e suites still need the
+sibling backend checkout, so run them as a release gate in an environment where
+both repositories are available.
+
 ## Configuration notes
 
 - `playwright.config.ts` uses `workers: 1` and `fullyParallel: false` because the

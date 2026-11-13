@@ -157,5 +157,10 @@ key → presign 下載 → 取得物件 → 解密。
 
 `next.config.ts` 加入 HSTS、`X-Frame-Options`、`X-Content-Type-Options`，以及 CSP：
 允許 `connect-src` 連到 API origin 與 HTTPS（供 presigned S3 URL）、`img-src`
-允許 `https:`/`blob:`/`data:`，並阻擋 framing/object/base-uri 變更。正式環境也使用
-`compress: true` 與 Next 的 hash 靜態資源。
+允許 `https:`/`blob:`/`data:`，並阻擋 framing/object/base-uri 變更。
+
+正式環境的 script policy 為 `'self' 'unsafe-inline' 'wasm-unsafe-eval'`：
+`unsafe-inline` 是 Next.js hydration 所需，`wasm-unsafe-eval` 是 libsodium
+WebAssembly 所需；只有開發伺服器額外允許 `unsafe-eval`（HMR）。
+`connect-src` 仍允許任意 HTTPS，因為 S3/MinIO origin 依部署而異；若 bucket
+origin 固定可再收緊。正式環境也使用 `compress: true` 與 Next 的 hash 靜態資源。

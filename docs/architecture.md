@@ -164,4 +164,11 @@ Key (or a friend-shared key) → presign download → fetch objects → decrypt.
 `next.config.ts` adds HSTS, `X-Frame-Options`, `X-Content-Type-Options`, a CSP
 allowing `connect-src` to the API origin and HTTPS (for presigned S3 URLs),
 `img-src` for `https:`/`blob:`/`data:`, and blocks framing/objects/base-uri
-changes. Production also uses `compress: true` and Next's hashed static assets.
+changes.
+
+In production the script policy is `'self' 'unsafe-inline' 'wasm-unsafe-eval'`:
+`unsafe-inline` is required by Next.js hydration and `wasm-unsafe-eval` by
+libsodium's WebAssembly. The dev server additionally allows `unsafe-eval` for
+HMR. `connect-src` still allows any HTTPS origin because the S3/MinIO endpoint
+is deployment-specific; tighten it if your bucket origin is fixed. Production
+also uses `compress: true` and Next's hashed static assets.

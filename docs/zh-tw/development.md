@@ -91,8 +91,24 @@ docker build -t tripper-diary-web .
 docker run -e NEXT_PUBLIC_API_URL=http://your-api:8000 -p 3000:3000 tripper-diary-web
 ```
 
-`Dockerfile` 是多階段正式建置；`docker-entrypoint.sh` 準備執行期設定。Docker/k8s
+`Dockerfile` 是多階段正式建置。`docker-entrypoint.sh` 只是 `exec "$@"` 的
+no-op wrapper；執行期覆寫之所以有效，是因為 `RuntimeConfig` server component
+會在每次請求讀取 `process.env.API_URL` / `NEXT_PUBLIC_API_URL`。Docker/k8s
 若要真正的執行期覆寫，建議傳 `API_URL`——`NEXT_PUBLIC_*` 會在 build time 內嵌。
+
+## 瀏覽器支援
+
+應用需要 Web Crypto、IndexedDB 與 WebAssembly（libsodium）：
+
+| 瀏覽器 | 最低版本 |
+| ------ | -------- |
+| Chrome / Edge（Chromium） | 111+ |
+| Firefox | 111+ |
+| Safari / iOS Safari | 16.4+ |
+| Android Chrome | 111+ |
+
+Passkey 另需平台驗證器與 secure context（HTTPS，或開發時的 `localhost`）。
+正式環境的 CSP 與 S3 CORS 需求見 [deployment.md](deployment.md)。
 
 ## 程式碼佈局慣例
 

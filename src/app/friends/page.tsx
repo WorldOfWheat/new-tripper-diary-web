@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useCallback, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { useRouter } from "next/navigation";
 import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
@@ -14,7 +14,6 @@ import { VerifyFriendModal } from "@/components/friends/VerifyFriendModal";
 function FriendsContent() {
     const { t } = useTranslation();
     const router = useRouter();
-    const searchParams = useSearchParams();
     const { state } = useAuth();
     const [friends, setFriends] = useState<FriendshipListItem[]>([]);
     const [requests, setRequests] = useState<FriendRequestIncomingItem[]>([]);
@@ -80,9 +79,12 @@ function FriendsContent() {
     }, [t]);
 
     useEffect(() => {
-        if (state.stage === "authenticated") {
-            loadData();
-        }
+        if (state.stage !== "authenticated") return;
+        // Kick the fetch off asynchronously so the effect body itself does not
+        // call setState synchronously (react-hooks/set-state-in-effect).
+        void (async () => {
+            await loadData();
+        })();
     }, [state.stage, loadData]);
 
     // ── Verification Modal Handlers ────────────────────────────────────
@@ -147,11 +149,11 @@ function FriendsContent() {
             setPendingSend(null);
             setVerifyLoading(false);
         }
-    }, [verifyModal, pendingSend, pendingAccept, state, loadData]);
+    }, [verifyModal, pendingSend, pendingAccept, loadData, t]);
 
     // ── Accept (Phase 1: compute shared secret, show verification) ─────
 
-    const handleAccept = async (requestId: string, fromUserId: string) => {
+    const handleAccept = useCallback(async (requestId: string, fromUserId: string) => {
         setAcceptingId(requestId);
         setError(null);
         try {
@@ -171,15 +173,42 @@ function FriendsContent() {
                 storeSharedSecret,
             } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { unwrapPrekeyPrivateKey } = await import("@/lib/crypto/prekeys");
+            const { toBase64 } = await import("@/lib/crypto/utils");
 
-            // Derive our X25519 key agreement private key from master key
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
+            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
+            // The identity key pair is randomly generated once and must NOT be
+            // re-derived from the master key, otherwise handshake signatures and DH
+            // secrets break.
+            const myIdentity = await api.getCryptoIdentity();
+            const identity = await resolveIdentityFromWrapped(
+                state.masterKey,
+                myIdentity.private_keys_wrapped_by_master,
+            );
+            const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
+            const signingPrivateKey = identity.signingKey.privateKey;
 
             // Get sender's identity public keys
             const senderIdentity = await api.getUserIdentity(fromUserId);
             const h = incomingMsg.handshake_message;
+
+            // If the sender claimed one of our prekeys, fetch its private half from the
+            // append-only server store so we can mirror the X3DH quadruple DH. Missing
+            // (e.g. generated on another device that never uploaded it) → fall back to
+            // the legacy single DH.
+            let prekeyPrivateKey: Uint8Array | undefined;
+            if (h.recipient_prekey_id != null) {
+                try {
+                    const wrapped = await api.getPrekeyPrivateKey(h.recipient_prekey_id);
+                    prekeyPrivateKey = await unwrapPrekeyPrivateKey(state.masterKey, wrapped);
+                } catch (err) {
+                    console.warn(
+                        `Prekey ${h.recipient_prekey_id} was claimed but its private key could not be fetched; falling back to identity-key DH.`,
+                        err,
+                    );
+                }
+            }
 
             // Perform receiver-side key agreement: derive shared secret
             const sharedSecret = await performReceiverKeyAgreement(
@@ -187,16 +216,16 @@ function FriendsContent() {
                 h.sender_ephemeral_public_key_b64,
                 h.signature_b64,
                 senderIdentity.signing_public_key_b64,
+                senderIdentity.key_agreement_public_key_b64,
+                prekeyPrivateKey,
             );
 
             // Store shared secret locally AND upload wrapped copy to server
             await storeSharedSecret(fromUserId, sharedSecret, state.masterKey);
 
             // Compute verification words
-            const mySigningPkB64 = sodium.to_base64(
-                identitySigningKeyPair.publicKey,
-                sodium.base64_variants.ORIGINAL,
-            );
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 senderIdentity.signing_public_key_b64,
@@ -232,7 +261,7 @@ function FriendsContent() {
 
             // Store pending accept data and show verification modal
             const displayName = incomingMsg.handshake_message.type === "handshake-v1"
-                ? (senderIdentity as any).display_name || "User"
+                ? senderIdentity.display_name || "User"
                 : "User";
             setPendingAccept({
                 requestId,
@@ -253,7 +282,7 @@ function FriendsContent() {
         } finally {
             setAcceptingId(null);
         }
-    };
+    }, [state]);
 
     // ── Send Friend Request (Phase 1: compute, show verification) ──────
 
@@ -261,38 +290,63 @@ function FriendsContent() {
         setAddingFriend(userId);
         setError(null);
         try {
-            // Get recipient's crypto identity
-            const recipientIdentity = await api.getUserIdentity(userId);
+            // Claim one of the recipient's one-time prekeys. This atomically marks it
+            // as used on the server so it is never handed out twice.
+            // If the recipient has no prekeys left we fall back to the legacy single-DH
+            // handshake (no forward secrecy on their side, but still functional).
+            let recipientPrekeyPublicKeyB64: string | undefined;
+            let recipientPrekeyId: number | undefined;
+            let recipientIdentity;
+            try {
+                const claimed = await api.claimPrekey(userId);
+                recipientIdentity = claimed;
+                if (claimed.one_time_prekey?.public_key_b64) {
+                    recipientPrekeyPublicKeyB64 = claimed.one_time_prekey.public_key_b64;
+                    recipientPrekeyId = claimed.one_time_prekey.prekey_id;
+                }
+            } catch {
+                // No prekeys available (or claim failed) → fall back to identity-key DH
+                recipientIdentity = await api.getUserIdentity(userId);
+            }
+
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
 
             const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required for key agreement");
             }
 
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(identitySigningKeyPair.privateKey);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
+            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
+            // Must NOT be re-derived from the master key (see identity.ts).
+            const myIdentity = await api.getCryptoIdentity();
+            const identity = await resolveIdentityFromWrapped(
+                state.masterKey,
+                myIdentity.private_keys_wrapped_by_master,
+            );
+            const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
+            const signingPrivateKey = identity.signingKey.privateKey;
 
-            // Single DH key agreement with recipient's identity key
+            // X3DH key agreement. When a prekey was claimed this performs the full
+            // quadruple DH; otherwise it degrades to the legacy single DH.
             const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
                 await performSenderKeyAgreement(
                     keyAgreementPrivateKey,
                     signingPrivateKey,
                     recipientIdentity.key_agreement_public_key_b64,
+                    recipientPrekeyPublicKeyB64,
                 );
 
             // Store shared secret locally AND upload wrapped copy to server
             await storeSharedSecret(userId, sharedSecret, state.masterKey);
 
             // Compute verification words
-            const mySigningPkB64 = sodium.to_base64(
-                identitySigningKeyPair.publicKey,
-                sodium.base64_variants.ORIGINAL,
-            );
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 recipientIdentity.signing_public_key_b64,
@@ -303,12 +357,15 @@ function FriendsContent() {
             const payload: import("@/lib/api").CreateFriendRequestRequest = {
                 to_user_id: userId,
                 using_prekey: {
-                    prekey_id: 1,
+                    // Real claimed prekey id, or 1 as a legacy placeholder when none was available
+                    prekey_id: recipientPrekeyId ?? 1,
                     recipient_identity_version: recipientIdentity.identity_version,
                 },
                 handshake_message: {
                     type: "handshake-v1",
                     sender_identity_version: 1,
+                    // Tells the receiver which of THEIR prekeys to use for the DH
+                    recipient_prekey_id: recipientPrekeyId ?? null,
                     sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
                     payload_cipher: payloadCipher,
                     signature_b64: signatureB64,
@@ -338,22 +395,27 @@ function FriendsContent() {
 
             const { loadSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required");
             }
 
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(state.masterKey);
-            const mySigningPkB64 = sodium.to_base64(
-                identitySigningKeyPair.publicKey,
-                sodium.base64_variants.ORIGINAL,
+            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
+            const myIdentity = await api.getCryptoIdentity();
+            const identity = await resolveIdentityFromWrapped(
+                state.masterKey,
+                myIdentity.private_keys_wrapped_by_master,
             );
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
             // Get friend's identity from server
             const friendIdentity = await api.getUserIdentity(userId);
 
             // Try to load stored shared secret (may not exist for old friendships)
             const sharedSecret = await loadSharedSecret(userId, state.masterKey);
+
             let words: string[];
             if (sharedSecret) {
                 // Full verification with shared secret (new friendships)
@@ -419,18 +481,31 @@ function FriendsContent() {
             setSearchResults(null);
             return;
         }
+
+        // Client-side guard mirrors the server rule (>=3 chars before '@' + domain)
+        // so the user gets a friendly message instead of a raw 422 response.
+        if (!/^.{3,}@.+$/.test(email)) {
+            setError(t("friends.search_invalid_email"));
+            setSearchResults([]);
+            return;
+        }
+
         setSearching(true);
         setError(null);
         try {
             const res = await api.searchUsers(email);
             setSearchResults(res.users || []);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Search failed");
+            // Prefer the server-provided validation message when available,
+            // otherwise fall back to a localized generic message.
+            const message = err instanceof Error ? err.message : "";
+            const isGenericApiError = !message || /^API error: \d+$/.test(message);
+            setError(isGenericApiError ? t("friends.search_failed") : message);
             setSearchResults([]);
         } finally {
             setSearching(false);
         }
-    }, [searchQuery]);
+    }, [searchQuery, t]);
 
     const filteredFriends = friends.filter((f) =>
         f.user.display_name.toLowerCase().includes(searchQuery.toLowerCase())

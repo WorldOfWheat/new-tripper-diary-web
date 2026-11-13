@@ -3,24 +3,28 @@
 import Link from "next/link";
 import { Info, Mail, Code2 } from "lucide-react";
 import { useTranslation } from "@/lib/i18n";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
+import type { RuntimeConfig } from "@/lib/api";
+
+// Runtime config is injected by a server component and never changes after
+// load, so the store never notifies subscribers.
+const subscribe = () => () => { };
+const getRuntimeConfig = (): RuntimeConfig =>
+    typeof window === "undefined" ? {} : (window.__RUNTIME_CONFIG__ ?? {});
+const getServerRuntimeConfig = (): RuntimeConfig => ({});
 
 export function Footer() {
     const { t } = useTranslation();
     const year = new Date().getFullYear();
-    const [appVersion, setAppVersion] = useState("");
-    const [gitHash, setGitHash] = useState("");
-
-    useEffect(() => {
-        // Read version from runtime config injected by server component
-        const cfg = (window as any).__RUNTIME_CONFIG__;
-        if (cfg?.APP_VERSION) {
-            setAppVersion(cfg.APP_VERSION);
-        }
-        if (cfg?.GIT_HASH) {
-            setGitHash(cfg.GIT_HASH);
-        }
-    }, []);
+    // Read version from runtime config injected by server component.
+    // `useSyncExternalStore` avoids a synchronous setState inside an effect.
+    const cfg = useSyncExternalStore(
+        subscribe,
+        getRuntimeConfig,
+        getServerRuntimeConfig,
+    );
+    const appVersion = cfg.APP_VERSION ?? "";
+    const gitHash = cfg.GIT_HASH ?? "";
 
     return (
         <footer
@@ -44,13 +48,13 @@ export function Footer() {
                     <nav className="flex items-center gap-6" aria-label="Footer navigation">
                         <Link
                             href="/help"
-                            className="text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
                         >
                             {t("nav.help")}
                         </Link>
                         <Link
                             href="/about"
-                            className="text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 px-2 text-sm text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 transition-colors"
                         >
                             {t("nav.about")}
                         </Link>
@@ -58,14 +62,14 @@ export function Footer() {
                     <div className="flex items-center gap-4">
                         <Link
                             href="/about"
-                            className="text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
                             aria-label={t("nav.about")}
                         >
                             <Info className="h-5 w-5" />
                         </Link>
                         <a
                             href="mailto:4b2g0003@stust.edu.tw"
-                            className="text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
+                            className="inline-flex items-center justify-center min-h-11 min-w-11 text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 transition-colors"
                             aria-label={t("about.author.email")}
                         >
                             <Mail className="h-5 w-5" />

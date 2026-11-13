@@ -1,12 +1,22 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, getApiUrl } from "@/lib/api";
+import { api, getApiUrl, type AuthenticationCredentialJSON, type RegistrationCredentialJSON } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
-import { decryptPrivateKey, encryptPrivateKey } from "@/lib/crypto/identity";
+import {
+    decryptPrivateKey,
+    generateIdentityKeys,
+    unwrapIdentityPrivateKeys,
+    wrapIdentityPrivateKeys,
+} from "@/lib/crypto/identity";
 import { fromBase64, toBase64 } from "@/lib/crypto/utils";
-import { generatePrekeys, signPrekeyPublic } from "@/lib/crypto/prekeys";
+import type { CipherEnvelope, Prekey } from "@/lib/crypto/types";
+import {
+    generatePrekeys,
+    signPrekeyPublic,
+    wrapPrekeyBatch,
+} from "@/lib/crypto/prekeys";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                             */
@@ -102,6 +112,111 @@ async function clearSession() {
     ]);
 }
 
+/**
+ * Resolves the Ed25519 signing private key from the server-stored wrapped envelope.
+ *
+ * New format: a JSON bundle containing BOTH the Ed25519 signing key and the X25519
+ * agreement key, wrapped by the Master Key.
+ *
+ * Legacy format: the raw Ed25519 signing private key (64 bytes) wrapped directly.
+ * We keep supporting it so existing users can still sign prekeys before migrating.
+ */
+async function resolveSigningPrivateKey(
+    masterKey: Uint8Array,
+    envelope: CipherEnvelope,
+): Promise<Uint8Array> {
+    try {
+        const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+        return fromBase64(bundle.signing_private_key_b64);
+    } catch {
+        // Fall back to the legacy format (raw wrapped signing key)
+        return decryptPrivateKey(masterKey, envelope);
+    }
+}
+
+/**
+ * Persists the PRIVATE halves of freshly generated prekeys via the APPEND-ONLY
+ * endpoint.
+ *
+ * Each prekey private key is wrapped individually by the Master Key and stored as
+ * its own row. Re-uploading an existing prekey_id is a no-op, so two devices
+ * refilling concurrently can never clobber each other's keys (which was possible
+ * when everything lived in the single, wholesale-overwritten identity bundle).
+ *
+ * Best-effort: a failure here degrades to the legacy single-DH handshake rather
+ * than breaking prekey upload.
+ */
+async function persistPrekeyPrivateKeys(
+    masterKey: Uint8Array,
+    prekeys: Prekey[],
+): Promise<void> {
+    try {
+        const wrapped = await wrapPrekeyBatch(masterKey, prekeys);
+        await api.uploadPrekeyPrivateKeys({
+            prekeys: wrapped.map((w) => ({
+                prekey_id: w.prekey_id,
+                ciphertext_b64: w.ciphertext_b64,
+                alg: w.alg,
+                nonce_b64: w.nonce_b64,
+                version: w.version,
+            })),
+        });
+    } catch (err) {
+        console.warn("Failed to persist prekey private keys:", err);
+    }
+}
+
+/**
+ * One-time migration for users created before the "fixed identity key pair" change.
+ *
+ * Legacy users had their identity keys DERIVED from the Master Key, and only the
+ * Ed25519 signing key was wrapped. We detect that format, reconstruct the legacy
+ * derived identity (so the public keys stay identical), and re-upload it wrapped
+ * as the new bundle format. This is idempotent: new-format users are skipped.
+ */
+async function migrateLegacyIdentityIfNeeded(masterKey: Uint8Array): Promise<void> {
+    try {
+        const identity = await api.getCryptoIdentity();
+
+        // Already in the new bundle format → nothing to do
+        try {
+            await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+            return;
+        } catch {
+            // Not a bundle → likely legacy, continue below
+        }
+
+        const { deriveLegacyIdentityKeys, wrapIdentityPrivateKeys: wrapBundle } =
+            await import("@/lib/crypto/identity");
+
+        // Reconstruct the exact same derived keys the legacy code would have produced
+        const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
+
+        // Sanity check: the derived public keys must match what the server has,
+        // otherwise we would silently overwrite a different identity.
+        if (
+            toBase64(legacyIdentity.signingKey.publicKey) !== identity.signing_public_key_b64 ||
+            toBase64(legacyIdentity.keyAgreementKey.publicKey) !== identity.key_agreement_public_key_b64
+        ) {
+            console.warn("Identity migration skipped: derived public keys do not match server record.");
+            return;
+        }
+
+        const wrapped = await wrapBundle(masterKey, legacyIdentity);
+        await api.setCryptoIdentity({
+            identity_version: identity.identity_version,
+            signing_public_key_b64: identity.signing_public_key_b64,
+            key_agreement_public_key_b64: identity.key_agreement_public_key_b64,
+            private_keys_wrapped_by_master: wrapped,
+            device_label: identity.device_label,
+        });
+        console.log("Identity migrated to fixed-key bundle format.");
+    } catch (err) {
+        // Best-effort migration — never block login on failure
+        console.warn("Identity migration failed:", err);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /*  Context                                                           */
 /* ------------------------------------------------------------------ */
@@ -120,8 +235,13 @@ export function useAuth(): AuthContextValue {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [state, setState] = useState<AuthState>({ stage: "loading" });
+    // `stateRef` mirrors `state` for use inside async callbacks. It is synced
+    // in an effect (not during render) because refs must not be written while
+    // rendering (react-hooks/refs).
     const stateRef = useRef<AuthState>(state);
-    stateRef.current = state;
+    useEffect(() => {
+        stateRef.current = state;
+    }, [state]);
 
     /** Calls /me to check if the current session (via httpOnly cookie) is valid, returns user info */
     async function fetchMeWithCookie(): Promise<{ jwt: string; userId: string; displayName: string } | null> {
@@ -282,16 +402,24 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
 
-            // Derive identity keys deterministically from master key (Ed25519 seed)
-            const identitySigningKeyPair = sodium.crypto_sign_seed_keypair(mk);
-            const signingPrivateKey = identitySigningKeyPair.privateKey;
-            const signingPublicKey = identitySigningKeyPair.publicKey;
+            // Generate a RANDOM, long-lived identity key pair.
+            // It is generated exactly once and then protected (wrapped) by the Master Key.
+            // Changing the Master Key later only re-wraps these same keys, so the
+            // identity public keys — and therefore all prekey signatures — stay valid.
+            const identity = await generateIdentityKeys();
+            const signingPrivateKey = identity.signingKey.privateKey;
+            const signingPublicKey = identity.signingKey.publicKey;
+            const keyAgreementPublicKey = identity.keyAgreementKey.publicKey;
 
-            // Convert Ed25519 signing key to X25519 key agreement key
-            const keyAgreementPrivateKey = sodium.crypto_sign_ed25519_sk_to_curve25519(signingPrivateKey);
-            const keyAgreementPublicKey = sodium.crypto_sign_ed25519_pk_to_curve25519(signingPublicKey);
+            // Generate the initial batch of one-time prekeys.
+            // Their PRIVATE halves are persisted separately via the append-only
+            // endpoint (see persistPrekeyPrivateKeys below); without them the
+            // receiver could never complete the X3DH DH.
+            const prekeys = await generatePrekeys(1, 50);
 
-            const wrappedSigning = await encryptPrivateKey(mk, signingPrivateKey);
+            // Wrap only the identity private keys (Ed25519 signing + X25519 agreement)
+            // with the Master Key. Prekey private keys live in their own rows.
+            const wrappedIdentity = await wrapIdentityPrivateKeys(mk, identity);
 
             const signingPubB64 = toBase64(signingPublicKey);
             const agreementPubB64 = toBase64(keyAgreementPublicKey);
@@ -300,11 +428,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 identity_version: 1,
                 signing_public_key_b64: signingPubB64,
                 key_agreement_public_key_b64: agreementPubB64,
-                private_keys_wrapped_by_master: wrappedSigning,
+                private_keys_wrapped_by_master: wrappedIdentity,
                 device_label: navigator.userAgent?.slice(0, 128) || "web",
             });
 
-            const prekeys = await generatePrekeys(1, 50);
             const signedPrekeys = [];
             for (const pk of prekeys) {
                 const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
@@ -319,6 +446,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 identity_version: 1,
                 prekeys: signedPrekeys,
             });
+
+            // Persist the PRIVATE halves of the initial prekeys (append-only).
+            await persistPrekeyPrivateKeys(mk, prekeys);
 
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
@@ -354,12 +484,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 throw new Error("Invalid master password");
             }
 
+            // Best-effort: upgrade legacy (derived) identities to the fixed-key bundle format.
+            // Runs before we hand control back so subsequent prekey signing uses the new format.
+            await migrateLegacyIdentityIfNeeded(mk);
+
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
-        } catch (err: any) {
+        } catch (err) {
             console.error("Master key verify error:", err);
             // If the server says master key hasn't been set up, transition to setup mode
-            if (err?.errorCode === "master_key_not_setup") {
+            if (err instanceof Error && (err as { errorCode?: string }).errorCode === "master_key_not_setup") {
                 setState({ stage: "oauth_done", jwt, needsMasterKeySetup: true, userId, displayName });
                 return;
             }
@@ -390,7 +524,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
 
-            const signingPrivateKey = await decryptPrivateKey(current.masterKey, identity.private_keys_wrapped_by_master);
+            const signingPrivateKey = await resolveSigningPrivateKey(
+                current.masterKey,
+                identity.private_keys_wrapped_by_master,
+            );
 
             // Use batched prekey IDs to avoid collisions:
             // Batch 1: IDs 1-50, Batch 2: IDs 51-100, Batch 3: IDs 101-150, etc.
@@ -414,6 +551,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 identity_version: identity.identity_version,
                 prekeys: signedPrekeys,
             });
+
+            // Persist the PRIVATE halves of the new prekeys (append-only),
+            // otherwise the receiver cannot complete the X3DH DH for these prekeys.
+            await persistPrekeyPrivateKeys(current.masterKey, prekeys);
 
             console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys (batch starting at ${startId})`);
         } catch (err) {
@@ -477,10 +618,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const pkCred = credential as PublicKeyCredential;
             const assertion = pkCred.response as AuthenticatorAssertionResponse;
 
-            const credentialJson = {
+            const credentialJson: AuthenticationCredentialJSON = {
                 id: pkCred.id,
                 rawId: btoa(String.fromCharCode(...new Uint8Array(pkCred.rawId))),
-                type: pkCred.type,
+                type: pkCred.type as PublicKeyCredentialType,
                 response: {
                     clientDataJSON: btoa(String.fromCharCode(...new Uint8Array(assertion.clientDataJSON))),
                     authenticatorData: btoa(String.fromCharCode(...new Uint8Array(assertion.authenticatorData))),
@@ -544,9 +685,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     displayName: creation_options.user.displayName,
                 },
                 challenge: b64ToArrayBuffer(creation_options.challenge),
-                pubKeyCredParams: creation_options.pubKeyCredParams.map((p: any) => ({
-                    alg: p.alg as number,
-                    type: p.type as string,
+                pubKeyCredParams: creation_options.pubKeyCredParams.map((p) => ({
+                    alg: p.alg,
+                    type: p.type,
                 })),
                 timeout: creation_options.timeout,
                 attestation: creation_options.attestation,
@@ -578,16 +719,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 return btoa(binary);
             };
 
-            const credentialJson = {
+            const credentialJson: RegistrationCredentialJSON = {
                 id: pkCred.id,
                 rawId: abToB64(pkCred.rawId),
-                type: pkCred.type,
+                type: pkCred.type as PublicKeyCredentialType,
                 response: {
                     clientDataJSON: abToB64(attestation.clientDataJSON),
                     attestationObject: abToB64(attestation.attestationObject),
                 },
                 clientExtensionResults: pkCred.getClientExtensionResults(),
-                transports: (attestation as any).getTransports?.() || [],
+                transports: attestation.getTransports?.() ?? [],
                 displayName: creation_options.user.displayName || "Passkey",
             };
 

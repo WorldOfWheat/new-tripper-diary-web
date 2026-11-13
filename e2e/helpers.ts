@@ -50,7 +50,7 @@ export async function setupTestAuth(page: Page) {
             const body = JSON.parse(route.request().postData() || '{}');
             const items = body.items || [];
             const now = Date.now();
-            const objects = items.map((item: any, index: number) => ({
+            const objects = items.map((item: { kind?: string; content_type?: string }, index: number) => ({
                 object_id: `e2e-mock-obj-${index}-${now}`,
                 kind: item.kind || 'text_json',
                 method: 'PUT',
@@ -82,7 +82,7 @@ export async function setupTestAuth(page: Page) {
             'X-Test-Auth-Email': TEST_USER_EMAIL,
         };
         if (route.request().method() === 'GET' || route.request().method() === 'HEAD') {
-            delete (headers as any)['content-type'];
+            delete (headers as Record<string, string>)['content-type'];
         }
         await route.continue({ headers });
     });

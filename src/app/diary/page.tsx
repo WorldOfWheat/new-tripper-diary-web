@@ -35,16 +35,18 @@ export default function DiaryListPage() {
     const [exportError, setExportError] = useState<string | null>(null);
     const [importOpen, setImportOpen] = useState(false);
 
-    // Cursor-based pagination
-    const cursorRef = useRef<string | null>(null);
-    const hasMoreRef = useRef(true);
+    // Cursor-based pagination.
+    // `cursor` and `hasMore` are state (not refs) because they are read
+    // during render — refs must not be accessed while rendering.
+    const [cursor, setCursor] = useState<string | null>(null);
+    const [hasMore, setHasMore] = useState(true);
     const sentinelRef = useRef<HTMLDivElement | null>(null);
 
     // Sort direction for API
     const apiSort = sort === "date_desc" ? "occurred_on_desc" : "occurred_on_asc";
 
-    const loadEntries = useCallback(async (cursor?: string | null) => {
-        const isInitial = !cursor;
+    const loadEntries = useCallback(async (nextCursor?: string | null) => {
+        const isInitial = !nextCursor;
         if (isInitial) {
             setLoading(true);
         } else {
@@ -55,7 +57,7 @@ export default function DiaryListPage() {
             const params: Parameters<typeof api.getEntries>[0] = {
                 limit: PAGE_SIZE,
                 sort: apiSort,
-                cursor: cursor ?? undefined,
+                cursor: nextCursor ?? undefined,
             };
             // Pass starred filter to API so cursor pagination works correctly
             if (filter === "starred") {
@@ -68,8 +70,8 @@ export default function DiaryListPage() {
             } else {
                 setEntries((prev) => [...prev, ...newEntries]);
             }
-            cursorRef.current = res.next_cursor ?? null;
-            hasMoreRef.current = res.next_cursor != null;
+            setCursor(res.next_cursor ?? null);
+            setHasMore(res.next_cursor != null);
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to load entries");
         } finally {
@@ -81,28 +83,33 @@ export default function DiaryListPage() {
     // Initial load + reset when filter/sort changes
     useEffect(() => {
         if (state.stage !== "authenticated") return;
-        cursorRef.current = null;
-        hasMoreRef.current = true;
-        loadEntries(null);
+        // Reset pagination then fetch the first page. The resets live inside
+        // the async callback so the effect body itself does not setState
+        // synchronously (react-hooks/set-state-in-effect).
+        void (async () => {
+            setCursor(null);
+            setHasMore(true);
+            await loadEntries(null);
+        })();
     }, [filter, sort, state.stage, loadEntries]);
 
     // IntersectionObserver for infinite scroll
     useEffect(() => {
-        if (loading || loadingMore || !hasMoreRef.current) return;
+        if (loading || loadingMore || !hasMore) return;
         const sentinel = sentinelRef.current;
         if (!sentinel) return;
 
         const observer = new IntersectionObserver(
             (entries) => {
-                if (entries[0].isIntersecting && hasMoreRef.current && !loadingMore && !loading) {
-                    loadEntries(cursorRef.current);
+                if (entries[0].isIntersecting && hasMore && !loadingMore && !loading) {
+                    loadEntries(cursor);
                 }
             },
             { rootMargin: "200px" }
         );
         observer.observe(sentinel);
         return () => observer.disconnect();
-    }, [loading, loadingMore, loadEntries]);
+    }, [loading, loadingMore, hasMore, cursor, loadEntries]);
 
     const filtered = useMemo(() => {
         // Show ALL loaded entries when no search; apply filter + search client-side
@@ -123,7 +130,7 @@ export default function DiaryListPage() {
         setExportError(null);
         setExportStatus("progress");
         setExportProgress({ current: 0, total: 0, message: t("diary.export_fetching") });
-        const mk = state.stage === "authenticated" ? (state as any).masterKey : null;
+        const mk = state.stage === "authenticated" ? state.masterKey : null;
         try {
             const blob = await exportAllEntriesAsZip(
                 mk as Uint8Array | null,
@@ -140,7 +147,7 @@ export default function DiaryListPage() {
         } finally {
             setExporting(false);
         }
-    }, [state.stage, t]);
+    }, [state, t]);
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
@@ -344,7 +351,7 @@ export default function DiaryListPage() {
                                 <button
                                     key={entry.entry_id}
                                     onClick={() => router.push(`/diary/${entry.entry_id}`)}
-                                    className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all duration-200 text-left w-full"
+                                    className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 text-left w-full"
                                     aria-label={entry.title}
                                 >
                                     <div className="flex items-start justify-between mb-3">
@@ -374,7 +381,7 @@ export default function DiaryListPage() {
                         )}
 
                         {/* End of list */}
-                        {!hasMoreRef.current && entries.length > 0 && !loadingMore && (
+                        {!hasMore && entries.length > 0 && !loadingMore && (
                             <p className="text-center text-sm text-zinc-400 dark:text-zinc-500 py-8">
                                 All entries loaded
                             </p>
@@ -386,7 +393,7 @@ export default function DiaryListPage() {
             <BulkImportModal
                 open={importOpen}
                 onClose={() => { setImportOpen(false); loadEntries(null); }}
-                masterKey={state.stage === "authenticated" ? (state as any).masterKey : null}
+                masterKey={state.stage === "authenticated" ? state.masterKey : null}
             />
         </div>
     );

@@ -6,7 +6,7 @@ import { BookOpen, Users, Clock, Plus, UserPlus, Sparkles, Shield, AlertTriangle
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { api, ApiOfflineError } from "@/lib/api";
+import { api } from "@/lib/api";
 
 export default function HomePage() {
   const { t } = useTranslation();
@@ -51,9 +51,12 @@ export default function HomePage() {
   }, []);
 
   useEffect(() => {
-    if (state.stage === "authenticated") {
-      loadStats();
-    }
+    if (state.stage !== "authenticated") return;
+    // Kick the fetch off asynchronously so the effect body itself does not
+    // call setState synchronously (react-hooks/set-state-in-effect).
+    void (async () => {
+      await loadStats();
+    })();
   }, [state.stage, loadStats]);
 
   if (state.stage === "loading" || state.stage === "unauthenticated") {

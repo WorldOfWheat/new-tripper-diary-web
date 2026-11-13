@@ -1,7 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield, Languages } from "lucide-react";
@@ -19,14 +18,17 @@ export function Navbar() {
     const { theme, setTheme } = useTheme();
     const [mobileOpen, setMobileOpen] = useState(false);
     const [isAdmin, setIsAdmin] = useState(false);
-    const [mounted, setMounted] = useState(false);
 
     const isAuth = state.stage === "authenticated";
 
-    // Prevent hydration mismatch for theme-dependent UI
-    useEffect(() => {
-        setMounted(true);
-    }, []);
+    // Prevent hydration mismatch for theme-dependent UI.
+    // `useSyncExternalStore` returns `false` during SSR/hydration and `true`
+    // on the client without a synchronous setState inside an effect.
+    const mounted = useSyncExternalStore(
+        () => () => { },
+        () => true,
+        () => false,
+    );
 
     useEffect(() => {
         if (isAuth) {
@@ -97,7 +99,7 @@ export function Navbar() {
                                 // Force page reload so all strings update
                                 window.location.reload();
                             }}
-                            className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
+                            className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
                             aria-label="Switch language"
                         >
                             <Languages className="h-5 w-5" />
@@ -106,8 +108,8 @@ export function Navbar() {
 
                         <button
                             onClick={toggleTheme}
-                            className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
-                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : ""}
+                            className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
+                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : "Toggle theme"}
                         >
                             {mounted ? (theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />) : <div className="h-5 w-5" />}
                         </button>
@@ -127,7 +129,7 @@ export function Navbar() {
                         {/* Mobile menu button */}
                         <button
                             onClick={() => setMobileOpen(!mobileOpen)}
-                            className="p-2 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 md:hidden"
+                            className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 md:hidden"
                             aria-label={mobileOpen ? t("nav.close_menu") : t("nav.open_menu")}
                             aria-expanded={mobileOpen}
                         >

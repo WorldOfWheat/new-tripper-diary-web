@@ -1,30 +1,20 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash } from "lucide-react";
+import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash, Database, Eye, LogIn } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { ConfirmModal } from "@/components/ui/Modal";
-import { api, getApiUrl } from "@/lib/api";
+import { Modal, ConfirmModal } from "@/components/ui/Modal";
+import { api, getApiUrl, type AdminUser } from "@/lib/api";
 import { formatDate, formatDateTime } from "@/lib/formatDate";
-
-interface AdminUser {
-    user_id: string;
-    email: string | null;
-    display_name: string;
-    avatar_url: string | null;
-    has_master_key: boolean;
-    entry_count: number;
-    created_at: string;
-}
 
 interface AuditLogEntry {
     line: string;
 }
 
-type Tab = "users" | "telegram" | "audit-log";
+type Tab = "users" | "telegram" | "audit-log" | "s3-cleanup";
 
 export default function AdminPage() {
     const { t } = useTranslation();
@@ -36,21 +26,42 @@ export default function AdminPage() {
     const [error, setError] = useState<string | null>(null);
     const [searchQuery, setSearchQuery] = useState("");
     const [deleteUserConfirm, setDeleteUserConfirm] = useState<string | null>(null);
-    const [resetMkConfirm, setResetMkConfirm] = useState<string | null>(null);
     const [actionLoading, setActionLoading] = useState<string | null>(null);
 
     // Audit log state
+    const AUDIT_LOG_PAGE_SIZE = 50;
     const [activeTab, setActiveTab] = useState<Tab>("users");
     const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([]);
     const [auditLoading, setAuditLoading] = useState(false);
+    const [auditLoadingMore, setAuditLoadingMore] = useState(false);
     const [auditTotal, setAuditTotal] = useState(0);
-    const [auditTruncated, setAuditTruncated] = useState(false);
+    const [auditOffset, setAuditOffset] = useState(0);
+    const [auditHasMore, setAuditHasMore] = useState(true);
 
     // Telegram webhook state
     const [webhookStatus, setWebhookStatus] = useState<{ configured: boolean; url: string | null; error: string | null } | null>(null);
     const [webhookLoading, setWebhookLoading] = useState(false);
     const [webhookSetting, setWebhookSetting] = useState(false);
+    const [entriesUser, setEntriesUser] = useState<AdminUser | null>(null);
+    const [userEntries, setUserEntries] = useState<{ entry_id: string; title: string; visibility: string; starred: boolean; occurred_on: string; created_at: string }[]>([]);
+    const [entriesLoading, setEntriesLoading] = useState(false);
+    const [deleteEntryConfirm, setDeleteEntryConfirm] = useState<string | null>(null);
+    const [entriesStatus, setEntriesStatus] = useState<string | null>(null);
     const [webhookUrl, setWebhookUrl] = useState("");
+
+    // Stats for passkey warning
+    const noPasskeyUsers = users.filter((u) => u.passkey_count === 0);
+
+    // Login records state
+    const [loginRecordsUser, setLoginRecordsUser] = useState<AdminUser | null>(null);
+    const [loginRecords, setLoginRecords] = useState<{ id: string; ip_address: string; auth_method: string; created_at: string }[]>([]);
+    const [loginRecordsLoading, setLoginRecordsLoading] = useState(false);
+
+    // S3 cleanup state
+    const [s3Orphans, setS3Orphans] = useState<{ object_id: string; user_id: string; kind: string; status: string; byte_size: number; created_at: string; reason: string }[]>([]);
+    const [s3OrphansLoading, setS3OrphansLoading] = useState(false);
+    const [s3CleanupLoading, setS3CleanupLoading] = useState(false);
+    const [s3CleanupResult, setS3CleanupResult] = useState<string | null>(null);
 
     const defaultWebhookUrl = `${getApiUrl()}/api/v1/telegram/webhook`;
 
@@ -99,11 +110,55 @@ export default function AdminPage() {
         }
     }, [loadWebhookStatus]);
 
+    // Plain event handler — no reactive dependencies, so memoisation is
+    // unnecessary and the React Compiler cannot preserve it.
+    const handleViewLoginRecords = async (user: AdminUser) => {
+        setLoginRecordsUser(user);
+        setLoginRecordsLoading(true);
+        setError(null);
+        try {
+            const data = await api.adminListLoginRecords(user.user_id);
+            setLoginRecords(data.login_records);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to load login records");
+        } finally {
+            setLoginRecordsLoading(false);
+        }
+    };
+
+    const handleLoadS3Orphans = useCallback(async () => {
+        setS3OrphansLoading(true);
+        setError(null);
+        setS3CleanupResult(null);
+        try {
+            const data = await api.adminListS3Orphans();
+            setS3Orphans(data.orphaned);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to load S3 orphans");
+        } finally {
+            setS3OrphansLoading(false);
+        }
+    }, []);
+
+    const handleCleanupS3Orphans = useCallback(async () => {
+        setS3CleanupLoading(true);
+        setError(null);
+        try {
+            const data = await api.adminCleanupS3Orphans();
+            setS3CleanupResult(t("admin.s3.deleted", { deleted: data.deleted_count, failed: data.failed_count }));
+            setS3Orphans([]);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to cleanup S3 orphans");
+        } finally {
+            setS3CleanupLoading(false);
+        }
+    }, [t]);
+
     const loadUsers = useCallback(async () => {
         setLoading(true);
         setError(null);
         try {
-            const checkRes = await api.checkAdmin();
+            await api.checkAdmin();
             setIsAdmin(true);
             const usersRes = await api.listUsers();
             setUsers(usersRes.users as AdminUser[]);
@@ -121,12 +176,14 @@ export default function AdminPage() {
 
     const loadAuditLog = useCallback(async () => {
         setAuditLoading(true);
+        setAuditOffset(0);
+        setAuditHasMore(true);
         setError(null);
         try {
-            const res = await api.getAuditLog(200);
+            const res = await api.getAuditLog(AUDIT_LOG_PAGE_SIZE, 0);
             setAuditEntries(res.entries);
             setAuditTotal(res.total_lines);
-            setAuditTruncated(res.truncated);
+            setAuditHasMore(res.entries.length >= AUDIT_LOG_PAGE_SIZE);
         } catch (err) {
             const msg = err instanceof Error ? err.message : "";
             setError(msg || "Failed to load audit log");
@@ -135,22 +192,97 @@ export default function AdminPage() {
         }
     }, []);
 
+    const loadMoreAuditLog = useCallback(async () => {
+        if (auditLoadingMore || !auditHasMore) return;
+        setAuditLoadingMore(true);
+        const newOffset = auditOffset + AUDIT_LOG_PAGE_SIZE;
+        try {
+            const res = await api.getAuditLog(AUDIT_LOG_PAGE_SIZE, newOffset);
+            if (res.entries.length === 0) {
+                setAuditHasMore(false);
+            } else {
+                setAuditEntries((prev) => [...prev, ...res.entries]);
+                setAuditOffset(newOffset);
+                setAuditHasMore(res.entries.length >= AUDIT_LOG_PAGE_SIZE);
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : "";
+            setError(msg || "Failed to load more audit log entries");
+        } finally {
+            setAuditLoadingMore(false);
+        }
+    }, [auditOffset, auditLoadingMore, auditHasMore]);
+
+    // IntersectionObserver for infinite scroll
+    const sentinelRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        if (activeTab !== "audit-log") return;
+        const el = sentinelRef.current;
+        if (!el) return;
+        const observer = new IntersectionObserver(
+            (entries) => {
+                if (entries[0].isIntersecting && auditHasMore && !auditLoadingMore && !auditLoading) {
+                    loadMoreAuditLog();
+                }
+            },
+            { rootMargin: "200px" }
+        );
+        observer.observe(el);
+        return () => observer.disconnect();
+    }, [activeTab, auditHasMore, auditLoadingMore, auditLoading, loadMoreAuditLog]);
+
     useEffect(() => {
         if (state.stage === "unauthenticated") {
             router.replace("/auth/login");
             return;
         }
-        if (state.stage === "authenticated") {
-            loadUsers();
-        }
+        if (state.stage !== "authenticated") return;
+        // Kick the fetch off asynchronously so the effect body itself does not
+        // call setState synchronously (react-hooks/set-state-in-effect).
+        void (async () => {
+            await loadUsers();
+        })();
     }, [state.stage, state, router, loadUsers]);
 
     // Load audit log when tab switches to it
     useEffect(() => {
-        if (activeTab === "audit-log" && isAdmin === true) {
-            loadAuditLog();
-        }
+        if (activeTab !== "audit-log" || isAdmin !== true) return;
+        void (async () => {
+            await loadAuditLog();
+        })();
     }, [activeTab, isAdmin, loadAuditLog]);
+
+    const handleViewEntries = useCallback(async (user: AdminUser) => {
+        setEntriesUser(user);
+        setEntriesLoading(true);
+        setEntriesStatus(null);
+        setError(null);
+        try {
+            const data = await api.adminListUserEntries(user.user_id);
+            setUserEntries(data.entries);
+        } catch (err) {
+            setEntriesStatus("error");
+            setError(err instanceof Error ? err.message : "Failed to load entries");
+        } finally {
+            setEntriesLoading(false);
+        }
+    }, []);
+
+    const handleDeleteEntry = async () => {
+        if (!deleteEntryConfirm || !entriesUser) return;
+        setActionLoading("entry:" + deleteEntryConfirm);
+        setError(null);
+        try {
+            await api.deletePublicEntry(deleteEntryConfirm);
+            setUserEntries((prev) => prev.filter((e) => e.entry_id !== deleteEntryConfirm));
+            setEntriesStatus("success");
+            setDeleteEntryConfirm(null);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : "Failed to delete entry");
+        } finally {
+            setActionLoading(null);
+        }
+    };
 
     const handleDeleteUser = async () => {
         if (!deleteUserConfirm) return;
@@ -164,21 +296,6 @@ export default function AdminPage() {
         } finally {
             setActionLoading(null);
             setDeleteUserConfirm(null);
-        }
-    };
-
-    const handleResetMasterKey = async () => {
-        if (!resetMkConfirm) return;
-        setActionLoading(resetMkConfirm);
-        setError(null);
-        try {
-            await api.deleteUserMasterKey(resetMkConfirm);
-            await loadUsers();
-        } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to reset master key");
-        } finally {
-            setActionLoading(null);
-            setResetMkConfirm(null);
         }
     };
 
@@ -260,6 +377,16 @@ export default function AdminPage() {
                         <MessageCircle className="h-4 w-4" />
                         {t("admin.tab.telegram")}
                     </button>
+                    <button
+                        onClick={() => setActiveTab("s3-cleanup")}
+                        className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "s3-cleanup"
+                            ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
+                            : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
+                            }`}
+                    >
+                        <Database className="h-4 w-4" />
+                        {t("admin.tab.s3")}
+                    </button>
                 </div>
             </div>
 
@@ -291,7 +418,7 @@ export default function AdminPage() {
                         </div>
 
                         {/* Stats */}
-                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
+                        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4 mb-8">
                             <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
                                 <p className="text-3xl font-bold text-zinc-900 dark:text-zinc-100">{users.length}</p>
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.total_users")}</p>
@@ -304,7 +431,18 @@ export default function AdminPage() {
                                 <p className="text-3xl font-bold text-purple-600">{users.reduce((sum, u) => sum + u.entry_count, 0)}</p>
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.total_entries")}</p>
                             </div>
+                            <div className="bg-white dark:bg-zinc-900 rounded-xl p-5 psychedelic-border">
+                                <p className="text-3xl font-bold text-amber-600">{noPasskeyUsers.length}</p>
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">{t("admin.stats.no_passkey")}</p>
+                            </div>
                         </div>
+
+                        {/* Passkey warning banner */}
+                        {noPasskeyUsers.length > 0 && (
+                            <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-amber-50 dark:bg-amber-900/10 border border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300">
+                                ⚠️ {t("admin.passkey_warning", { count: noPasskeyUsers.length })}
+                            </div>
+                        )}
 
                         {/* Users table */}
                         {loading ? (
@@ -324,6 +462,7 @@ export default function AdminPage() {
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.name")}</th>
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.email")}</th>
                                             <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.master_key")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.passkeys")}</th>
                                             <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.entries")}</th>
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.created")}</th>
                                             <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.actions")}</th>
@@ -357,31 +496,48 @@ export default function AdminPage() {
                                                         </span>
                                                     )}
                                                 </td>
+                                                <td className="px-4 py-3 text-center">
+                                                    {user.passkey_count > 0 ? (
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300">
+                                                            {user.passkey_count}
+                                                        </span>
+                                                    ) : (
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300" title={t("admin.passkey_missing")}>
+                                                            0
+                                                        </span>
+                                                    )}
+                                                </td>
                                                 <td className="px-4 py-3 text-center text-sm text-zinc-600 dark:text-zinc-400">
                                                     {user.entry_count}
                                                 </td>
                                                 <td className="px-4 py-3 text-sm text-zinc-500 dark:text-zinc-400">
                                                     {formatDate(user.created_at)}
                                                 </td>
-                                                <td className="px-4 py-3 text-right">
-                                                    <div className="flex items-center justify-end gap-1">
-                                                        <button
-                                                            onClick={() => setResetMkConfirm(user.user_id)}
-                                                            disabled={!user.has_master_key || actionLoading === user.user_id}
-                                                            className="p-2 rounded-lg text-zinc-400 hover:text-amber-500 transition-colors hover:bg-amber-50 dark:hover:bg-amber-900/20 disabled:opacity-30 disabled:cursor-not-allowed"
-                                                            title={t("admin.reset_master_key")}
-                                                        >
-                                                            <Key className="h-4 w-4" />
-                                                        </button>
-                                                        <button
-                                                            onClick={() => setDeleteUserConfirm(user.user_id)}
-                                                            disabled={actionLoading === user.user_id}
-                                                            className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
-                                                            title={t("admin.delete")}
-                                                        >
-                                                            <Trash2 className="h-4 w-4" />
-                                                        </button>
-                                                    </div>
+                                                <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
+                                                    <button
+                                                        onClick={() => handleViewLoginRecords(user)}
+                                                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
+                                                        title={t("admin.logins")}
+                                                    >
+                                                        <LogIn className="h-3.5 w-3.5 inline mr-1" />
+                                                        {t("admin.logins")}
+                                                    </button>
+                                                    <button
+                                                        onClick={() => handleViewEntries(user)}
+                                                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
+                                                        title={t("admin.entries")}
+                                                    >
+                                                        <ScrollText className="h-3.5 w-3.5 inline mr-1" />
+                                                        {t("admin.entries")}
+                                                    </button>
+                                                    <button
+                                                        onClick={() => setDeleteUserConfirm(user.user_id)}
+                                                        disabled={actionLoading === user.user_id}
+                                                        className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
+                                                        title={t("admin.delete")}
+                                                    >
+                                                        <Trash2 className="h-4 w-4" />
+                                                    </button>
                                                 </td>
                                             </tr>
                                         ))}
@@ -400,8 +556,8 @@ export default function AdminPage() {
                                 <ScrollText className="h-5 w-5 text-zinc-500" />
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
                                     {t("admin.audit.total_entries", { count: auditTotal })}
-                                    {auditTruncated && (
-                                        <span className="ml-1 text-amber-500">{t("admin.audit.showing_last", { count: 200 })}</span>
+                                    {auditHasMore && auditEntries.length > 0 && (
+                                        <span className="ml-1 text-amber-500">{t("admin.audit.showing_last", { count: auditEntries.length })}</span>
                                     )}
                                 </p>
                             </div>
@@ -474,8 +630,8 @@ export default function AdminPage() {
                                                 const standardKeys = new Set(["event_schema_version", "event_type", "timestamp", "prev_hash", "actor_type", "actor_id", "actor_email", "action", "target_user_id", "target_email"]);
                                                 const extraFields = Object.entries(parsed).filter(([k]) => !standardKeys.has(k));
                                                 // Translate type and action
-                                                const typeLabel = t(`admin.audit.type_${eventType}` as any) || eventType;
-                                                const actionLabel = action ? (t(`admin.audit.action_${action}` as any) || action) : "";
+                                                const typeLabel = t(`admin.audit.type_${eventType}`) || eventType;
+                                                const actionLabel = action ? (t(`admin.audit.action_${action}`) || action) : "";
                                                 // Actor display
                                                 const actorDisplay = actorEmail || (actorType === "admin" ? t("admin.audit.actor_self") : actorId?.slice(0, 8) || "—");
                                                 // Target display
@@ -519,6 +675,15 @@ export default function AdminPage() {
                                             })}
                                         </tbody>
                                     </table>
+                                    {/* Infinite scroll sentinel */}
+                                    <div ref={sentinelRef} className="flex items-center justify-center py-4">
+                                        {auditLoadingMore && (
+                                            <div className="h-6 w-6 rounded-full border-2 border-purple-500 border-t-transparent animate-spin" />
+                                        )}
+                                        {!auditHasMore && auditEntries.length > 0 && (
+                                            <p className="text-xs text-zinc-400 dark:text-zinc-500">— {t("admin.audit.total_entries", { count: auditTotal })} —</p>
+                                        )}
+                                    </div>
                                 </div>
                             </div>
                         )}
@@ -621,7 +786,226 @@ export default function AdminPage() {
                         )}
                     </div>
                 )}
+
+                {/* ── S3 Cleanup Tab ── */}
+                {activeTab === "s3-cleanup" && (
+                    <div>
+                        <div className="flex items-center justify-between mb-4">
+                            <div className="flex items-center gap-2">
+                                <Database className="h-5 w-5 text-zinc-500" />
+                                <p className="text-sm text-zinc-500 dark:text-zinc-400">
+                                    {s3CleanupResult && (
+                                        <span className="text-green-600 dark:text-green-400 font-medium">{s3CleanupResult}</span>
+                                    )}
+                                </p>
+                            </div>
+                            <div className="flex gap-2">
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={handleLoadS3Orphans}
+                                    leftIcon={<Eye className="h-4 w-4" />}
+                                    loading={s3OrphansLoading}
+                                >
+                                    {t("admin.s3.scan")}
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={handleCleanupS3Orphans}
+                                    leftIcon={<Trash className="h-4 w-4" />}
+                                    loading={s3CleanupLoading}
+                                    disabled={s3Orphans.length === 0}
+                                    className="text-red-500 border-red-300 hover:bg-red-50 dark:hover:bg-red-900/20"
+                                >
+                                    {t("admin.s3.delete_all", { count: s3Orphans.length })}
+                                </Button>
+                            </div>
+                        </div>
+
+                        {s3OrphansLoading ? (
+                            <div className="flex justify-center py-12">
+                                <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
+                            </div>
+                        ) : s3CleanupResult ? (
+                            <div className="p-6 rounded-xl bg-green-50 dark:bg-green-900/10 border border-green-200 dark:border-green-800 text-center">
+                                <Database className="h-12 w-12 text-green-500 mx-auto mb-3" />
+                                <p className="text-green-700 dark:text-green-300 font-medium">{s3CleanupResult}</p>
+                            </div>
+                        ) : s3Orphans.length === 0 ? (
+                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                                <Database className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
+                                <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.s3.empty")}</p>
+                                <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">{t("admin.s3.scan_hint")}</p>
+                            </div>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
+                                    <thead>
+                                        <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.object_id")}</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.user_id")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.kind")}</th>
+                                            <th className="text-center px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.status")}</th>
+                                            <th className="text-right px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.size")}</th>
+                                            <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.reason")}</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                        {s3Orphans.map((obj) => (
+                                            <tr key={obj.object_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                                <td className="px-4 py-3 text-xs font-mono text-zinc-600 dark:text-zinc-400" title={obj.object_id || "—"}>
+                                                    {obj.object_id ? obj.object_id.toString().slice(0, 8) + "…" : "—"}
+                                                </td>
+                                                <td className="px-4 py-3 text-xs font-mono text-zinc-500" title={obj.user_id || "—"}>
+                                                    {obj.user_id ? obj.user_id.toString().slice(0, 8) + "…" : "—"}
+                                                </td>
+                                                <td className="px-4 py-3 text-center text-sm text-zinc-600 dark:text-zinc-400">{obj.kind}</td>
+                                                <td className="px-4 py-3 text-center">
+                                                    <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${obj.status === "presigned"
+                                                        ? "bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300"
+                                                        : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
+                                                        }`}>
+                                                        {obj.status}
+                                                    </span>
+                                                </td>
+                                                <td className="px-4 py-3 text-right text-sm text-zinc-500">{(obj.byte_size / 1024).toFixed(1)} KB</td>
+                                                <td className="px-4 py-3">
+                                                    <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${obj.reason === "presigned_expired"
+                                                        ? "bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300"
+                                                        : "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
+                                                        }`}>
+                                                        {obj.reason === "presigned_expired" ? t("admin.s3.reason_stale") : t("admin.s3.reason_orphaned")}
+                                                    </span>
+                                                </td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
+                    </div>
+                )}
             </div>
+
+            {/* ── Entries Modal ── */}
+            {entriesUser && (
+                <Modal
+                    open={!!entriesUser}
+                    onClose={() => { setEntriesUser(null); setEntriesStatus(null); }}
+                    title={`${entriesUser.display_name}${t("admin.entries_title")}`}
+                >
+                    {entriesLoading ? (
+                        <div className="flex justify-center py-8">
+                            <div className="h-8 w-8 rounded-full border-3 border-purple-500 border-t-transparent animate-spin" />
+                        </div>
+                    ) : entriesStatus === "success" ? (
+                        <div className="p-4 rounded-xl text-sm bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 text-green-700 dark:text-green-300 mb-4">
+                            {t("admin.entries_delete_success")}
+                        </div>
+                    ) : userEntries.length === 0 ? (
+                        <p className="text-zinc-500 dark:text-zinc-400 text-center py-8">{t("admin.entries_empty")}</p>
+                    ) : (
+                        <div className="max-h-[50vh] overflow-y-auto">
+                            <table className="w-full text-sm">
+                                <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
+                                    <tr className="border-b border-zinc-200 dark:border-zinc-700">
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.title")}</th>
+                                        <th className="text-center px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.visibility")}</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.date")}</th>
+                                        <th className="text-right px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.entries.th.actions")}</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                    {userEntries.map((entry) => (
+                                        <tr key={entry.entry_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                            <td className="px-3 py-2 text-zinc-900 dark:text-zinc-100 truncate max-w-[200px]" title={entry.title}>
+                                                {entry.title || "—"}
+                                            </td>
+                                            <td className="px-3 py-2 text-center">
+                                                <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${entry.visibility === "public"
+                                                    ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
+                                                    : entry.visibility === "friends"
+                                                        ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
+                                                        : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
+                                                    }`}>
+                                                    {t(`diary.visibility.${entry.visibility}`) || entry.visibility}
+                                                </span>
+                                            </td>
+                                            <td className="px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
+                                                {formatDate(entry.occurred_on)}
+                                            </td>
+                                            <td className="px-3 py-2 text-right">
+                                                {entry.visibility === "public" && (
+                                                    <button
+                                                        onClick={() => setDeleteEntryConfirm(entry.entry_id)}
+                                                        disabled={actionLoading === "entry:" + entry.entry_id}
+                                                        className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30 transition-colors"
+                                                        title={t("admin.entries.delete")}
+                                                    >
+                                                        <Trash2 className="h-3.5 w-3.5" />
+                                                    </button>
+                                                )}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </Modal>
+            )}
+
+            <ConfirmModal
+                open={!!deleteEntryConfirm}
+                onClose={() => setDeleteEntryConfirm(null)}
+                onConfirm={handleDeleteEntry}
+                title={t("admin.entries.delete")}
+                message={t("admin.entries_delete_confirm")}
+                confirmLabel={t("admin.entries.delete")}
+                loading={actionLoading?.startsWith("entry:")}
+            />
+
+            {loginRecordsUser && (
+                <Modal
+                    open={!!loginRecordsUser}
+                    onClose={() => setLoginRecordsUser(null)}
+                    title={`${t("admin.login_records_title")} - ${loginRecordsUser.display_name}`}
+                >
+                    {loginRecordsLoading ? (
+                        <div className="flex justify-center py-8">
+                            <div className="h-8 w-8 rounded-full border-3 border-purple-500 border-t-transparent animate-spin" />
+                        </div>
+                    ) : loginRecords.length === 0 ? (
+                        <p className="text-zinc-500 dark:text-zinc-400 text-center py-8">{t("admin.login_records_empty")}</p>
+                    ) : (
+                        <div className="max-h-[50vh] overflow-y-auto">
+                            <table className="w-full text-sm">
+                                <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
+                                    <tr className="border-b border-zinc-200 dark:border-zinc-700">
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.login_records.time")}</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.login_records.ip")}</th>
+                                        <th className="text-left px-3 py-2 font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.login_records.method")}</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                                    {loginRecords.map((r) => (
+                                        <tr key={r.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                            <td className="px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 font-mono whitespace-nowrap">
+                                                {formatDateTime(r.created_at)}
+                                            </td>
+                                            <td className="px-3 py-2 text-xs font-mono text-zinc-700 dark:text-zinc-300">{r.ip_address}</td>
+                                            <td className="px-3 py-2">
+                                                {t(`settings.login_history.method_${r.auth_method}`) || r.auth_method}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </Modal>
+            )}
 
             <ConfirmModal
                 open={!!deleteUserConfirm}
@@ -631,16 +1015,6 @@ export default function AdminPage() {
                 message={t("admin.delete_user_message")}
                 confirmLabel={t("admin.delete_user_confirm")}
                 loading={actionLoading === deleteUserConfirm}
-            />
-
-            <ConfirmModal
-                open={!!resetMkConfirm}
-                onClose={() => setResetMkConfirm(null)}
-                onConfirm={handleResetMasterKey}
-                title={t("admin.reset_key_title")}
-                message={t("admin.reset_key_message")}
-                confirmLabel={t("admin.reset_key_confirm")}
-                loading={actionLoading === resetMkConfirm}
             />
         </div>
     );

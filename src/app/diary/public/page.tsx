@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Globe, BookOpen, ArrowLeft } from "lucide-react";
+import { Globe, ArrowLeft } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -12,7 +12,7 @@ import { formatDate } from "@/lib/formatDate";
 export default function PublicWallPage() {
     const { t } = useTranslation();
     const router = useRouter();
-    const { state } = useAuth();
+    useAuth();
     const [entries, setEntries] = useState<ApiEntrySummary[]>([]);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);

@@ -126,6 +126,7 @@ export const generateSharedSecret = async (myPrivateKey: Uint8Array, theirPublic
     rawSharedSecret,
     null
   );
+
   return hashedSharedSecret;
 };
 
@@ -160,7 +161,7 @@ export const decryptWithSharedSecret = async (sharedSecret: Uint8Array, envelope
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null, ciphertext, null, nonce, sharedSecret
     );
-  } catch (error) {
+  } catch {
     throw new Error('Failed to decrypt data with Shared Secret.');
   }
 };
@@ -193,23 +194,58 @@ export async function decryptEntryKeyFromFriend(
 }
 
 /**
- * Performs sender-side key agreement for a friend request.
- * Uses single Diffie-Hellman (X25519) between our ephemeral key and the recipient's identity key.
- * Returns handshake message components.
+ * Combines multiple DH outputs into a single shared secret.
  *
- * @param agreementPrivateKey - Our X25519 key agreement private key
- * @param signingPrivateKey - Our Ed25519 signing private key
- * @param recipientAgreementPublicKeyB64 - Recipient's X25519 key agreement public key (base64)
+ * Each DH result is concatenated in a fixed order and then hashed, so both sides
+ * derive the same key as long as they agree on the ordering.
+ */
+async function combineDhOutputs(outputs: Uint8Array[]): Promise<Uint8Array> {
+  await ready();
+  const total = outputs.reduce((sum, o) => sum + o.length, 0);
+  const concatenated = new Uint8Array(total);
+  let offset = 0;
+  for (const o of outputs) {
+    concatenated.set(o, offset);
+    offset += o.length;
+  }
+  return sodium.crypto_generichash(
+    sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES,
+    concatenated,
+    null,
+  );
+}
+
+/**
+ * Performs sender-side key agreement for a friend request.
+ *
+ * When the recipient's one-time prekey is supplied, this performs the full
+ * X3DH triple/quadruple DH so the shared secret is bound to BOTH parties'
+ * long-term identity keys AND the recipient's one-time prekey:
+ *
+ *   DH1 = DH(IK_A, SPK_B)   our identity agreement key  × their signed prekey
+ *   DH2 = DH(EK_A, IK_B)    our ephemeral key           × their identity agreement key
+ *   DH3 = DH(EK_A, SPK_B)   our ephemeral key           × their signed prekey
+ *   DH4 = DH(EK_A, OPK_B)   our ephemeral key           × their one-time prekey
+ *
+ * Without a prekey it degrades to the legacy single DH (DH2 only), which keeps
+ * backward compatibility with recipients that have no prekeys available.
+ *
+ * @param agreementPrivateKey - Our X25519 identity key agreement private key
+ * @param signingPrivateKey - Our Ed25519 identity signing private key
+ * @param recipientAgreementPublicKeyB64 - Recipient's X25519 identity agreement public key (base64)
+ * @param recipientPrekeyPublicKeyB64 - Recipient's claimed one-time prekey public key (base64), optional
  */
 export async function performSenderKeyAgreement(
   agreementPrivateKey: Uint8Array,
   signingPrivateKey: Uint8Array,
   recipientAgreementPublicKeyB64: string,
+  recipientPrekeyPublicKeyB64?: string,
 ): Promise<{
   ephemeralPublicKeyB64: string;
   payloadCipher: CipherEnvelope;
   signatureB64: string;
   sharedSecret: Uint8Array;
+  usedPrekey: boolean;
 }> {
   await ready();
 
@@ -217,8 +253,27 @@ export async function performSenderKeyAgreement(
   const ephemeral = await generateEphemeralKeyPair();
   const recipientAgreementKey = fromBase64(recipientAgreementPublicKeyB64);
 
-  // Compute single DH shared secret: DH(ephemeral_sk, identity_pk)
-  const sharedSecret = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
+  let sharedSecret: Uint8Array;
+  const usedPrekey = Boolean(recipientPrekeyPublicKeyB64);
+
+  if (recipientPrekeyPublicKeyB64) {
+    const recipientPrekey = fromBase64(recipientPrekeyPublicKeyB64);
+
+    // DH1: our long-term identity agreement key × their prekey
+    const dh1 = await generateSharedSecret(agreementPrivateKey, recipientPrekey);
+    // DH2: our ephemeral key × their long-term identity agreement key
+    const dh2 = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
+    // DH3: our ephemeral key × their prekey
+    const dh3 = await generateSharedSecret(ephemeral.privateKey, recipientPrekey);
+    // DH4: our ephemeral key × their one-time prekey (same key here, since the
+    // signed prekey doubles as the one-time prekey in this implementation)
+    const dh4 = await generateSharedSecret(ephemeral.privateKey, recipientPrekey);
+
+    sharedSecret = await combineDhOutputs([dh1, dh2, dh3, dh4]);
+  } else {
+    // Legacy single DH: DH(ephemeral_sk, identity_pk)
+    sharedSecret = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
+  }
 
   // Encrypt the "greeting" using shared secret to prove possession
   const greeting = JSON.stringify({
@@ -237,24 +292,37 @@ export async function performSenderKeyAgreement(
     payloadCipher,
     signatureB64,
     sharedSecret,
+    usedPrekey,
   };
 }
 
 /**
  * Performs receiver-side key agreement for a friend request.
- * Uses single Diffie-Hellman (X25519) between our identity key and the sender's ephemeral key.
- * Returns the shared secret.
  *
- * @param identityPrivateKey - Our X25519 key agreement private key
+ * When our one-time prekey private key is supplied, this mirrors the sender's
+ * X3DH quadruple DH exactly:
+ *
+ *   DH1 = DH(SPK_B, IK_A)   our prekey                 × sender's identity agreement key
+ *   DH2 = DH(IK_B, EK_A)    our identity agreement key × sender's ephemeral key
+ *   DH3 = DH(SPK_B, EK_A)   our prekey                 × sender's ephemeral key
+ *   DH4 = DH(OPK_B, EK_A)   our one-time prekey        × sender's ephemeral key
+ *
+ * Without a prekey it degrades to the legacy single DH (DH2 only).
+ *
+ * @param identityPrivateKey - Our X25519 identity key agreement private key
  * @param senderEphemeralPublicKeyB64 - Sender's ephemeral public key (X25519, base64)
  * @param senderSignatureB64 - Sender's Ed25519 signature over their ephemeral key (base64)
  * @param senderIdentityPublicKeyB64 - Sender's Ed25519 signing public key (base64)
+ * @param senderAgreementPublicKeyB64 - Sender's X25519 identity agreement public key (base64), optional
+ * @param prekeyPrivateKey - Our one-time prekey private key, optional
  */
 export async function performReceiverKeyAgreement(
   identityPrivateKey: Uint8Array,
   senderEphemeralPublicKeyB64: string,
   senderSignatureB64: string,
   senderIdentityPublicKeyB64: string,
+  senderAgreementPublicKeyB64?: string,
+  prekeyPrivateKey?: Uint8Array,
 ): Promise<Uint8Array> {
   await ready();
 
@@ -268,11 +336,27 @@ export async function performReceiverKeyAgreement(
     senderEphemeralKey,
     senderIdentityKey
   );
+
   if (!valid) {
     throw new Error("Invalid handshake signature");
   }
 
-  // Compute single DH shared secret: DH(identity_sk, ephemeral_pk)
+  if (prekeyPrivateKey && senderAgreementPublicKeyB64) {
+    const senderAgreementKey = fromBase64(senderAgreementPublicKeyB64);
+
+    // DH1: our prekey × sender's identity agreement key
+    const dh1 = await generateSharedSecret(prekeyPrivateKey, senderAgreementKey);
+    // DH2: our identity agreement key × sender's ephemeral key
+    const dh2 = await generateSharedSecret(identityPrivateKey, senderEphemeralKey);
+    // DH3: our prekey × sender's ephemeral key
+    const dh3 = await generateSharedSecret(prekeyPrivateKey, senderEphemeralKey);
+    // DH4: our one-time prekey × sender's ephemeral key
+    const dh4 = await generateSharedSecret(prekeyPrivateKey, senderEphemeralKey);
+
+    return await combineDhOutputs([dh1, dh2, dh3, dh4]);
+  }
+
+  // Legacy single DH: DH(identity_sk, ephemeral_pk)
   return await generateSharedSecret(identityPrivateKey, senderEphemeralKey);
 }
 

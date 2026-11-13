@@ -8,8 +8,8 @@ WORKDIR /app
 # Copy dependency manifests and config
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
 
-# Install dependencies (allow lockfile updates for pnpm version differences)
-RUN pnpm install --no-frozen-lockfile
+# Install dependencies from the lockfile for reproducible release builds
+RUN pnpm install --frozen-lockfile
 
 # ===== Stage 2: Build =====
 FROM node:22-alpine AS builder

@@ -6,6 +6,22 @@ export interface CipherEnvelope {
   version: number;
 }
 
+export interface CryptoIdentityResponse {
+  identity_version: number;
+  signing_public_key_b64: string;
+  key_agreement_public_key_b64: string;
+  private_keys_wrapped_by_master: CipherEnvelope;
+  device_label: string;
+}
+
+export interface CryptoIdentityUpsertRequest {
+  identity_version: number;
+  signing_public_key_b64: string;
+  key_agreement_public_key_b64: string;
+  private_keys_wrapped_by_master: CipherEnvelope;
+  device_label: string;
+}
+
 export interface KeyPair {
   publicKey: Uint8Array;
   privateKey: Uint8Array;

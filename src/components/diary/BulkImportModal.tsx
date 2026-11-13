@@ -5,7 +5,6 @@ import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from "lucide-r
 import { Button } from "@/components/ui/Button";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { useTranslation } from "@/lib/i18n";
-import type { CipherEnvelope } from "@/lib/crypto/types";
 
 interface ImportResult {
     fileName: string;
@@ -247,8 +246,8 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                             onDragLeave={handleDragLeave}
                             onDrop={handleDrop}
                             className={`border-2 border-dashed rounded-xl p-8 text-center cursor-pointer transition-colors ${dragOver
-                                    ? "border-purple-500 bg-purple-50 dark:bg-purple-900/20"
-                                    : "border-purple-300 dark:border-purple-600 hover:border-purple-500 dark:hover:border-purple-400"
+                                ? "border-purple-500 bg-purple-50 dark:bg-purple-900/20"
+                                : "border-purple-300 dark:border-purple-600 hover:border-purple-500 dark:hover:border-purple-400"
                                 }`}
                             onClick={() => fileInputRef.current?.click()}
                         >

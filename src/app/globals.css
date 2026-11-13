@@ -37,6 +37,24 @@ body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+/* ── Card glass effect (no backdrop-filter — too slow on Firefox) ─ */
+
+.card-glass {
+  background: rgba(255, 255, 255, 0.12);
+}
+.dark .card-glass {
+  background: rgba(0, 0, 0, 0.25);
+}
+
+/* ── Static background image (no attachment:fixed, no animation) ─ */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
   background-image: radial-gradient(
       ellipse at 10% 20%,
       rgba(124, 58, 237, 0.06) 0%,
@@ -52,7 +70,58 @@ body {
       rgba(249, 115, 22, 0.04) 0%,
       transparent 50%
     );
-  background-attachment: fixed;
+}
+
+/* ── GPU-accelerated orb animations ─────────────────────────────── */
+
+@keyframes orb-float-1 {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(30px, -40px) scale(1.05);
+  }
+}
+@keyframes orb-float-2 {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(-20px, 30px) scale(1.08);
+  }
+}
+@keyframes orb-float-3 {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(15px, 20px) scale(1.03);
+  }
+}
+@keyframes orb-float-4 {
+  0%,
+  100% {
+    transform: translate(0, 0) scale(1);
+  }
+  50% {
+    transform: translate(-25px, -15px) scale(1.06);
+  }
+}
+
+.orb-1 {
+  animation: orb-float-1 12s ease-in-out infinite;
+}
+.orb-2 {
+  animation: orb-float-2 10s ease-in-out infinite;
+}
+.orb-3 {
+  animation: orb-float-3 14s ease-in-out infinite;
+}
+.orb-4 {
+  animation: orb-float-4 11s ease-in-out infinite;
 }
 
 /* ── Psychedelic animations ──────────────────────────────────────── */
@@ -119,7 +188,6 @@ body {
     var(--psychedelic-start)
   );
   background-size: 300% 300%;
-  animation: gradient-shift 10s ease infinite;
 }
 
 .psychedelic-text {
@@ -243,7 +311,13 @@ a:hover {
 
 @media (prefers-reduced-motion: reduce) {
   .psychedelic-bg,
-  .psychedelic-text {
+  .psychedelic-text,
+  .psychedelic-glow,
+  .psychedelic-card,
+  .orb-1,
+  .orb-2,
+  .orb-3,
+  .orb-4 {
     animation: none;
   }
   body {

@@ -1,5 +1,24 @@
-import { CipherEnvelope } from './crypto/types';
+import type { CipherEnvelope } from './crypto/types';
 import { secureStorage } from '@/lib/storage';
+
+/** Runtime config injected by the RuntimeConfig server component. */
+export interface RuntimeConfig {
+  NEXT_PUBLIC_API_URL?: string;
+  APP_VERSION?: string;
+  GIT_HASH?: string;
+}
+
+declare global {
+  interface Window {
+    __RUNTIME_CONFIG__?: RuntimeConfig;
+  }
+}
+
+/** Error augmented with the HTTP status code and backend error code. */
+export interface ApiError extends Error {
+  statusCode?: number;
+  errorCode?: string;
+}
 
 /**
  * Returns the backend API URL with runtime override support.
@@ -17,8 +36,8 @@ export function getApiUrl(): string {
   //     so this works with Docker/k8s runtime env overrides)
   // 2. process.env.API_URL — runtime env (NOT NEXT_PUBLIC_, so NOT inlined at build time)
   // 3. Fallback
-  if (typeof window !== 'undefined' && (window as any).__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
-    return (window as any).__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
+  if (typeof window !== 'undefined' && window.__RUNTIME_CONFIG__?.NEXT_PUBLIC_API_URL) {
+    return window.__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL;
   }
   return process.env.API_URL || process.env.NEXT_PUBLIC_API_URL || '';
 }
@@ -46,8 +65,27 @@ function redirectToLogin() {
   }
 }
 
+/**
+ * Extracts a human-readable message from a FastAPI validation error payload.
+ *
+ * FastAPI's default 422 body is `{ detail: [ { msg, loc, type }, ... ] }`.
+ * Pydantic prefixes custom `ValueError` messages with "Value error, " which we
+ * strip so the message can be shown to the user as-is.
+ */
+function extractValidationMessage(detail: unknown): string | null {
+  if (!Array.isArray(detail)) return null;
+  const messages = detail
+    .map((item) => {
+      const msg = typeof item?.msg === "string" ? item.msg : "";
+      return msg.replace(/^(Value error|Assertion failed),\s*/, "").trim();
+    })
+    .filter((msg) => msg.length > 0);
+  const unique = Array.from(new Set(messages));
+  return unique.length > 0 ? unique.join("; ") : null;
+}
+
 // Safe request wrapper that checks for offline states
-async function request(path: string, options: RequestInit = {}): Promise<any> {
+async function request<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
@@ -67,23 +105,29 @@ async function request(path: string, options: RequestInit = {}): Promise<any> {
 
     if (!response.ok) {
       const errBody = await response.json().catch(() => ({}));
-      // FastAPI wraps errors in detail: { detail: { error: { code, message } } }
-      const detail = errBody?.detail || errBody;
-      const errorMsg = detail?.error?.message || detail?.message || `API error: ${response.status}`;
+      // Current backend: { error: { code, message } }
+      // Legacy/transitional: { detail: "message" } or { detail: { error: ... } }
+      const detail = errBody?.error ? errBody : (errBody?.detail ?? errBody);
+      const errorMsg =
+        detail?.error?.message ||
+        (typeof detail === "string" ? detail : undefined) ||
+        detail?.message ||
+        extractValidationMessage(detail) ||
+        `API error: ${response.status}`;
       const errorCode = detail?.error?.code || detail?.code || "unknown";
-      const err = new Error(errorMsg);
-      (err as any).statusCode = response.status;
-      (err as any).errorCode = errorCode;
+      const err: ApiError = new Error(errorMsg);
+      err.statusCode = response.status;
+      err.errorCode = errorCode;
       throw err;
     }
 
     // Handle 204 No Content
     if (response.status === 204) {
-      return null;
+      return null as T;
     }
 
-    return await response.json();
-  } catch (err: any) {
+    return (await response.json()) as T;
+  } catch (err) {
     // Treat network failure as offline
     if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
       throw new ApiOfflineError();
@@ -249,6 +293,30 @@ export interface ClaimPrekeyResponse {
   signing_public_key_b64: string;
   key_agreement_public_key_b64: string;
   one_time_prekey: Prekey;
+  /** Present on the identity endpoint; absent on the claim endpoint. */
+  display_name?: string;
+}
+
+/** A single prekey private key, wrapped by the owner's Master Key. */
+export interface WrappedPrekeyPrivateKey {
+  prekey_id: number;
+  ciphertext_b64: string;
+  alg: string;
+  nonce_b64: string;
+  version: number;
+}
+
+export interface UploadPrekeyPrivateKeysRequest {
+  prekeys: WrappedPrekeyPrivateKey[];
+}
+
+export interface UploadPrekeyPrivateKeysResponse {
+  accepted: number;
+  skipped: number;
+}
+
+export interface ListPrekeyPrivateKeysResponse {
+  prekeys: WrappedPrekeyPrivateKey[];
 }
 
 // Entries
@@ -275,6 +343,10 @@ export interface ApiEntryDetail {
   visibility?: string;
   created_at: string;
   updated_at: string;
+  /** Present when the entry belongs to another user (shared/friend entry). */
+  owner?: { user_id: string; display_name?: string } | null;
+  /** Present on the current user's own entries. */
+  user_id?: string;
   entry_key_wrapped_by_master?: CipherEnvelope | null;
   payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: {
@@ -384,6 +456,8 @@ export interface PresignDownloadResponse {
 export interface FriendHandshakeMessage {
   type: 'handshake-v1';
   sender_identity_version: number;
+  /** The recipient's one-time prekey the sender claimed. Absent for legacy handshakes. */
+  recipient_prekey_id?: number | null;
   sender_ephemeral_public_key_b64: string;
   payload_cipher: CipherEnvelope;
   signature_b64: string;
@@ -479,6 +553,68 @@ export interface StatusOk {
   status: string;
 }
 
+// Admin
+export interface AdminUser {
+  user_id: string;
+  email: string | null;
+  display_name: string;
+  avatar_url: string | null;
+  has_master_key: boolean;
+  entry_count: number;
+  passkey_count: number;
+  created_at: string;
+}
+
+// ---------------------------------------------------------------------------
+// WebAuthn (passkey) JSON types — the base64url-encoded shapes the browser
+// exchanges with the server, as opposed to the ArrayBuffer-based DOM types.
+// ---------------------------------------------------------------------------
+
+export interface PublicKeyCredentialCreationOptionsJSON {
+  rp: { id?: string; name: string };
+  user: { id: string; name: string; displayName: string };
+  challenge: string;
+  pubKeyCredParams: { type: PublicKeyCredentialType; alg: number }[];
+  timeout?: number;
+  excludeCredentials?: { id: string; type: PublicKeyCredentialType; transports?: string[] }[];
+  authenticatorSelection?: Record<string, unknown>;
+  attestation?: AttestationConveyancePreference;
+}
+
+export interface PublicKeyCredentialRequestOptionsJSON {
+  challenge: string;
+  timeout?: number;
+  rpId?: string;
+  allowCredentials?: { id: string; type: PublicKeyCredentialType; transports?: string[] }[];
+  userVerification?: UserVerificationRequirement;
+}
+
+export interface RegistrationCredentialJSON {
+  id: string;
+  rawId: string;
+  type: PublicKeyCredentialType;
+  response: {
+    clientDataJSON: string;
+    attestationObject: string;
+  };
+  clientExtensionResults?: AuthenticationExtensionsClientOutputs;
+  transports?: string[];
+  displayName?: string;
+}
+
+export interface AuthenticationCredentialJSON {
+  id: string;
+  rawId: string;
+  type: PublicKeyCredentialType;
+  response: {
+    clientDataJSON: string;
+    authenticatorData: string;
+    signature: string;
+    userHandle?: string | null;
+  };
+  clientExtensionResults?: AuthenticationExtensionsClientOutputs;
+}
+
 // ---------------------------------------------------------------------------
 // API client
 // ---------------------------------------------------------------------------
@@ -540,8 +676,28 @@ export const api = {
     return request('/auth/passkey/status');
   },
 
+  /** List registered passkeys for the current user */
+  passkeyListCredentials: async (): Promise<{ credentials: { credential_id: string; display_name: string; created_at: string }[] }> => {
+    return request('/auth/passkey/credentials');
+  },
+
+  /** Rename a passkey credential */
+  passkeyRenameCredential: async (credentialId: string, displayName: string): Promise<{ credential_id: string; display_name: string; created_at: string }> => {
+    return request(`/auth/passkey/credentials/${credentialId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  },
+
+  /** Unlink/delete a passkey credential */
+  passkeyDeleteCredential: async (credentialId: string): Promise<{ status: string }> => {
+    return request(`/auth/passkey/credentials/${credentialId}`, {
+      method: 'DELETE',
+    });
+  },
+
   /** Begin passkey registration — returns creation options for the browser */
-  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: any }> => {
+  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: PublicKeyCredentialCreationOptionsJSON }> => {
     return request('/auth/passkey/register/begin', {
       method: 'POST',
       body: JSON.stringify({ display_name: displayName || 'My Passkey' }),
@@ -549,7 +705,7 @@ export const api = {
   },
 
   /** Complete passkey registration — send the browser's credential response */
-  passkeyRegisterComplete: async (credential: any): Promise<{ status: string }> => {
+  passkeyRegisterComplete: async (credential: RegistrationCredentialJSON): Promise<{ status: string }> => {
     return request('/auth/passkey/register/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),
@@ -557,14 +713,14 @@ export const api = {
   },
 
   /** Begin passkey login — returns challenge options for the browser */
-  passkeyLoginBegin: async (): Promise<{ challenge_id: string; request_options: any }> => {
+  passkeyLoginBegin: async (): Promise<{ challenge_id: string; request_options: PublicKeyCredentialRequestOptionsJSON }> => {
     return request('/auth/passkey/login/begin', {
       method: 'POST',
     });
   },
 
   /** Complete passkey login — send the browser's credential response, get JWT tokens */
-  passkeyLoginComplete: async (credential: any): Promise<OAuthCallbackResponse> => {
+  passkeyLoginComplete: async (credential: AuthenticationCredentialJSON): Promise<OAuthCallbackResponse> => {
     return request('/auth/passkey/login/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),
@@ -579,7 +735,7 @@ export const api = {
   },
 
   /** Get login history */
-  getLoginHistory: async (): Promise<{ records: { id: string; ip_address: string; auth_method: string; created_at: string }[] }> => {
+  getLoginHistory: async (): Promise<{ records: { id: string; ip_address: string; auth_method: string; success: boolean; created_at: string }[] }> => {
     return request('/me/login-history');
   },
 
@@ -644,6 +800,46 @@ export const api = {
     });
   },
 
+  /** Atomic re-key: change master key + re-wrap all encrypted data in a single transaction */
+  reKey: async (payload: {
+    old_challenge_id: string;
+    old_proof_b64: string;
+    new_verifier: {
+      verifier_version: number;
+      kdf_params: { name: 'argon2id'; m: number; t: number; p: number };
+      salt_b64: string;
+      verifier_b64: string;
+    };
+    new_private_keys_wrapped_by_master: CipherEnvelope;
+    entries?: {
+      entry_id: string;
+      entry_key_ciphertext: string;
+      entry_key_alg: string;
+      entry_key_nonce: string;
+      entry_key_aad?: string | null;
+      entry_key_version: number;
+    }[];
+    friend_secrets?: {
+      friend_user_id: string;
+      ciphertext_b64: string;
+      alg: string;
+      nonce_b64: string;
+      version: number;
+    }[];
+    prekey_private_keys?: {
+      prekey_id: number;
+      ciphertext_b64: string;
+      alg: string;
+      nonce_b64: string;
+      version: number;
+    }[];
+  }): Promise<StatusOk> => {
+    return request('/me/re-key', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
   // ── Prekeys ─────────────────────────────────────────────────────────────
 
   /** Upload a batch of prekeys */
@@ -670,6 +866,31 @@ export const api = {
   /** Get a user's crypto identity without claiming a prekey */
   getUserIdentity: async (userId: string): Promise<ClaimPrekeyResponse> => {
     return request(`/prekeys/identity/${userId}`);
+  },
+
+  /**
+   * Append wrapped prekey private keys.
+   *
+   * APPEND-ONLY: re-uploading an existing prekey_id is a no-op, so this is safe
+   * to call concurrently from multiple devices without clobbering each other.
+   */
+  uploadPrekeyPrivateKeys: async (
+    payload: UploadPrekeyPrivateKeysRequest,
+  ): Promise<UploadPrekeyPrivateKeysResponse> => {
+    return request('/me/prekey-private-keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Fetch ONE wrapped prekey private key by id (owner only). */
+  getPrekeyPrivateKey: async (prekeyId: number): Promise<WrappedPrekeyPrivateKey> => {
+    return request(`/me/prekey-private-keys/${prekeyId}`);
+  },
+
+  /** List ALL wrapped prekey private keys owned by the caller (owner only). */
+  listPrekeyPrivateKeys: async (): Promise<ListPrekeyPrivateKeysResponse> => {
+    return request('/me/prekey-private-keys');
   },
 
   // ── Entries ─────────────────────────────────────────────────────────────
@@ -879,7 +1100,7 @@ export const api = {
   },
 
   /** List all users (admin only) */
-  listUsers: async (): Promise<{ users: any[] }> => {
+  listUsers: async (): Promise<{ users: AdminUser[] }> => {
     return request('/admin/users');
   },
 
@@ -890,11 +1111,9 @@ export const api = {
     });
   },
 
-  /** Delete a user's master key (admin only) */
-  deleteUserMasterKey: async (userId: string): Promise<StatusOk> => {
-    return request(`/admin/users/${userId}/master-key`, {
-      method: 'DELETE',
-    });
+  /** List user's entries (admin only) */
+  adminListUserEntries: async (userId: string): Promise<{ entries: { entry_id: string; title: string; visibility: string; starred: boolean; occurred_on: string; created_at: string }[] }> => {
+    return request(`/admin/users/${userId}/entries`);
   },
 
   /** Delete a public entry (admin only) */
@@ -904,9 +1123,9 @@ export const api = {
     });
   },
 
-  /** Read audit log entries (admin only, read-only) */
-  getAuditLog: async (limit: number = 100): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
-    return request(`/admin/audit-log?limit=${limit}`);
+  /** Read audit log entries (admin only, read-only). Supports offset pagination, returns newest first. */
+  getAuditLog: async (limit: number = 100, offset: number = 0): Promise<{ entries: { line: string }[]; truncated: boolean; total_lines: number }> => {
+    return request(`/admin/audit-log?limit=${limit}&offset=${offset}`);
   },
 
   /** Get Telegram webhook status (admin only) */
@@ -925,6 +1144,23 @@ export const api = {
   /** Delete Telegram webhook (admin only) */
   deleteTelegramWebhook: async (): Promise<{ ok: boolean; description: string }> => {
     return request('/admin/telegram/delete-webhook', {
+      method: 'POST',
+    });
+  },
+
+  /** List login records for a user (admin only) */
+  adminListLoginRecords: async (userId: string, limit: number = 50, offset: number = 0): Promise<{ login_records: { id: string; ip_address: string; auth_method: string; created_at: string }[] }> => {
+    return request(`/admin/users/${userId}/login-records?limit=${limit}&offset=${offset}`);
+  },
+
+  /** List orphaned S3 objects (admin only, dry-run) */
+  adminListS3Orphans: async (): Promise<{ total_candidates: number; orphaned: { object_id: string; user_id: string; kind: string; status: string; byte_size: number; created_at: string; reason: string }[]; errors: string[] }> => {
+    return request('/admin/s3-orphans');
+  },
+
+  /** Delete orphaned S3 objects (admin only) */
+  adminCleanupS3Orphans: async (): Promise<{ total_candidates: number; deleted_count: number; failed_count: number; orphaned: { object_id: string; user_id: string; kind: string; status: string; byte_size: number; created_at: string; reason: string }[]; errors: string[] }> => {
+    return request('/admin/s3-orphans/cleanup', {
       method: 'POST',
     });
   },
@@ -978,7 +1214,7 @@ export const api = {
         throw new Error(`Health check failed: ${response.status}`);
       }
       return await response.json();
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof TypeError && err.message.includes('Failed to fetch')) {
         throw new ApiOfflineError();
       }

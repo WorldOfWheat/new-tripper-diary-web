@@ -3,7 +3,7 @@
  * Supports zh-TW and en.
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useCallback, useSyncExternalStore } from "react";
 
 export type Locale = 'zh-TW' | 'en';
 
@@ -174,12 +174,23 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.title': '帳號設定',
     'settings.account.title': '帳號資訊',
     'settings.account.desc': '您的 Tripper Diary 帳號資訊',
+    'settings.account.display_name': '顯示名稱',
+    'settings.account.locale': '語言',
     'settings.passkey.title': 'Passkey 管理',
     'settings.passkey.desc': '註冊或管理您的 Passkey，可用來快速登入',
     'settings.passkey.register': '註冊新的 Passkey',
+    'settings.passkey.description': '使用 Face ID、Touch ID 或裝置螢幕鎖定快速安全地登入，無需密碼。每組 Passkey 都是裝置獨有的，無法被釣魚。',
     'settings.passkey.register_success': 'Passkey 註冊成功！',
     'settings.passkey.register_error': 'Passkey 註冊失敗',
     'settings.passkey.no_passkeys': '尚未註冊任何 Passkey',
+    'settings.passkey.registered_passkeys': '已註冊的 Passkey',
+    'settings.passkey.unlink': '解除綁定',
+    'settings.passkey.unlink_confirm': '確定要解除此 Passkey 的綁定嗎？',
+    'settings.passkey.unlink_success': 'Passkey 已成功解除綁定',
+    'settings.passkey.rename': '重新命名',
+    'settings.passkey.rename_label': 'Passkey 名稱',
+    'settings.passkey.rename_success': 'Passkey 重新命名成功！',
+    'settings.passkey.rename_error': 'Passkey 重新命名失敗',
     'settings.passkey.registered_at': '註冊時間',
     'settings.login_history.title': '登入紀錄',
     'settings.login_history.desc': '最近 5 次登入紀錄（含 IP 與時間）',
@@ -187,6 +198,9 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.login_history.ip': 'IP 位址',
     'settings.login_history.time': '時間',
     'settings.login_history.empty': '尚無登入紀錄',
+    'settings.login_history.success': '成功',
+    'settings.login_history.failed': '失敗',
+    'settings.login_history.result': '結果',
     'settings.login_history.method_oauth:google': 'Google OAuth',
     'settings.login_history.method_oauth:github': 'GitHub OAuth',
     'settings.login_history.method_oauth:keycloak': 'Keycloak OAuth',
@@ -197,7 +211,12 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.telegram.notifications_active': '登入通知將會發送到 Telegram。',
     'settings.telegram.not_linked': '尚未連結 Telegram 帳號。綁定後，當有人登入您的帳號時，您會收到 Telegram 通知。',
     'settings.telegram.link_button': '連結 Telegram',
+    'settings.telegram.instructions': '按照以下步驟連結您的 Telegram 帳號：',
+    'settings.telegram.step1': '1. 開啟 Telegram 搜尋 {botUsername}',
+    'settings.telegram.step2': '2. 傳送以下指令給機器人：',
     'settings.telegram.unlink_button': '解除綁定 Telegram',
+    'settings.telegram.code_expires': '驗證碼將在 {time} 後過期',
+    'settings.telegram.code_expired': '驗證碼已過期',
     'settings.telegram.unlink_confirm': '確定要解除 Telegram 綁定嗎？解除後將不再收到登入通知。',
     'settings.telegram.unlink_success': '已成功解除 Telegram 綁定',
     'settings.master_key.desc': '重新設定您的主密碼，並重新加密您的加密身分私鑰。',
@@ -238,9 +257,12 @@ const translations: Record<Locale, Record<string, string>> = {
     'auth.login.passkey': '使用 Passkey 登入',
     'auth.login.passkey_register': '註冊 Passkey',
     'auth.login.passkey_error': 'Passkey 登入失敗',
+    'auth.login.error': '登入失敗，請再試一次',
+    'auth.login.error_desc': '發生意外錯誤，請重新嘗試登入',
     'auth.login.oauth_failed': 'OAuth 登入失敗',
     'auth.login.oauth_access_denied': '您已取消 OAuth 登入',
     'auth.login.registration_disabled_hint': '目前管理者已關閉新用戶註冊。',
+    'auth.master_key.error_try_again': '驗證失敗，請再試一次',
     'friends.remove_confirm': '確定要移除這位好友嗎？',
     'friends.no_matching': '沒有符合的好友',
     'friends.search_results': '搜尋結果',
@@ -250,6 +272,8 @@ const translations: Record<Locale, Record<string, string>> = {
     'friends.friend_request_sent': '已向 {name} 發送好友邀請！',
     'friends.operation_failed': '操作失敗',
     'friends.search_by_email': '透過 Email 搜尋使用者...',
+    'friends.search_invalid_email': '請輸入有效的 Email 格式（例如 abc@example.com）',
+    'friends.search_failed': '搜尋失敗，請稍後再試',
     'friends.security_code': '安全碼',
     'friends.show_security_code': '顯示驗證碼',
     'friends.verify_title_view': '安全碼',
@@ -315,6 +339,10 @@ const translations: Record<Locale, Record<string, string>> = {
     'admin.stats.total_users': '使用者總數',
     'admin.stats.with_master_key': '有主密鑰',
     'admin.stats.total_entries': '日記總數',
+    'admin.stats.no_passkey': '無 Passkey',
+    'admin.passkey_warning': '有 {count} 位使用者尚未綁定 Passkey。建議通知他們綁定，以免 Email 失效時無法登入。',
+    'admin.passkey_missing': '未綁定 Passkey',
+    'admin.th.passkeys': 'Passkeys',
     'admin.users_empty': '找不到使用者。',
     'admin.th.name': '名稱',
     'admin.th.email': 'Email',
@@ -356,6 +384,37 @@ const translations: Record<Locale, Record<string, string>> = {
     'admin.delete_user_confirm': '刪除使用者',
     'admin.reset_key_title': '重設主密鑰',
     'admin.reset_key_message': '這將刪除使用者的主密鑰、加密身分與預先金鑰。他們需要重新設定主密鑰。日記將被保留但解密金鑰會被清除。繼續嗎？',
+    'admin.entries': '日記',
+    'admin.entries_title': '的使用者日記',
+    'admin.entries_delete_confirm': '確定要刪除此公開日記嗎？',
+    'admin.entries_delete_success': '公開日記已刪除',
+    'admin.entries_empty': '該使用者尚無日記。',
+    'admin.entries.th.title': '標題',
+    'admin.entries.th.visibility': '可見性',
+    'admin.entries.th.date': '日期',
+    'admin.entries.th.actions': '操作',
+    'admin.entries.delete': '刪除',
+    'admin.entries.title_entry': '日記',
+    'admin.tab.s3': 'S3 清理',
+    'admin.logins': '登入',
+    'admin.login_records_title': '登入記錄',
+    'admin.login_records_empty': '尚無登入記錄。',
+    'admin.login_records.time': '時間',
+    'admin.login_records.ip': 'IP',
+    'admin.login_records.method': '方式',
+    'admin.s3.scan': '掃描孤兒',
+    'admin.s3.delete_all': '刪除全部 ({count})',
+    'admin.s3.deleted': '已刪除 {deleted} 個物件（{failed} 個失敗）',
+    'admin.s3.empty': '沒有孤兒 S3 物件。',
+    'admin.s3.scan_hint': '點擊「掃描孤兒」來搜尋過期或未連結的物件。',
+    'admin.s3.th.object_id': '物件 ID',
+    'admin.s3.th.user_id': '使用者 ID',
+    'admin.s3.th.kind': '類型',
+    'admin.s3.th.status': '狀態',
+    'admin.s3.th.size': '大小',
+    'admin.s3.th.reason': '原因',
+    'admin.s3.reason_stale': '過期預簽',
+    'admin.s3.reason_orphaned': '孤兒物件',
     'friends.wall.empty': '還沒有好友的分享。',
   },
   en: {
@@ -524,12 +583,23 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.title': 'Account Settings',
     'settings.account.title': 'Account Info',
     'settings.account.desc': 'Your Tripper Diary account information',
+    'settings.account.display_name': 'Display Name',
+    'settings.account.locale': 'Language',
     'settings.passkey.title': 'Passkey Management',
     'settings.passkey.desc': 'Register or manage passkeys for quick login',
+    'settings.passkey.description': 'Sign in quickly and securely using Face ID, Touch ID, or your device\'s screen lock — with no password needed. Each passkey is unique to your device and can\'t be phished.',
     'settings.passkey.register': 'Register New Passkey',
     'settings.passkey.register_success': 'Passkey registered successfully!',
     'settings.passkey.register_error': 'Passkey registration failed',
     'settings.passkey.no_passkeys': 'No passkeys registered yet',
+    'settings.passkey.registered_passkeys': 'Registered Passkeys',
+    'settings.passkey.unlink': 'Unlink',
+    'settings.passkey.unlink_confirm': 'Are you sure you want to unlink this passkey?',
+    'settings.passkey.unlink_success': 'Passkey unlinked successfully',
+    'settings.passkey.rename': 'Rename',
+    'settings.passkey.rename_label': 'Passkey Name',
+    'settings.passkey.rename_success': 'Passkey renamed successfully!',
+    'settings.passkey.rename_error': 'Failed to rename passkey',
     'settings.passkey.registered_at': 'Registered at',
     'settings.login_history.title': 'Login History',
     'settings.login_history.desc': 'Last 5 login records (IP and timestamp)',
@@ -537,6 +607,9 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.login_history.ip': 'IP Address',
     'settings.login_history.time': 'Time',
     'settings.login_history.empty': 'No login records yet',
+    'settings.login_history.success': 'Success',
+    'settings.login_history.failed': 'Failed',
+    'settings.login_history.result': 'Result',
     'settings.login_history.method_oauth:google': 'Google OAuth',
     'settings.login_history.method_oauth:github': 'GitHub OAuth',
     'settings.login_history.method_oauth:keycloak': 'Keycloak OAuth',
@@ -548,7 +621,10 @@ const translations: Record<Locale, Record<string, string>> = {
     'settings.telegram.not_linked': 'Not linked yet. Link your Telegram account to receive login notifications.',
     'settings.telegram.link_button': 'Link Telegram',
     'settings.telegram.instructions': 'Follow these steps to link your Telegram account:',
-    'settings.telegram.code_expires': 'This code expires in 5 minutes',
+    'settings.telegram.step1': '1. Open Telegram and search for {botUsername}',
+    'settings.telegram.step2': '2. Send the following command to the bot:',
+    'settings.telegram.code_expires': 'Verification code expires in {time}',
+    'settings.telegram.code_expired': 'Verification code expired',
     'settings.telegram.unlink_button': 'Unlink Telegram',
     'settings.telegram.unlink_confirm': 'Are you sure you want to unlink Telegram? You will no longer receive login notifications.',
     'settings.telegram.unlink_success': 'Telegram account unlinked successfully',
@@ -591,9 +667,12 @@ const translations: Record<Locale, Record<string, string>> = {
     'auth.login.passkey': 'Sign in with Passkey',
     'auth.login.passkey_register': 'Register Passkey',
     'auth.login.passkey_error': 'Passkey login failed',
+    'auth.login.error': 'Login failed, please try again',
+    'auth.login.error_desc': 'An unexpected error occurred. Please try again.',
     'auth.login.oauth_failed': 'OAuth login failed',
     'auth.login.oauth_access_denied': 'You cancelled the OAuth login',
     'auth.login.registration_disabled_hint': 'New user registration is currently disabled by the administrator.',
+    'auth.master_key.error_try_again': 'Verification failed, please try again',
     'friends.remove_confirm': 'Are you sure you want to remove this friend?',
     'friends.no_matching': 'No matching friends',
     'friends.search_results': 'Search Results',
@@ -603,6 +682,8 @@ const translations: Record<Locale, Record<string, string>> = {
     'friends.friend_request_sent': 'Friend request sent to {name}!',
     'friends.operation_failed': 'Operation failed',
     'friends.search_by_email': 'Search by email address...',
+    'friends.search_invalid_email': 'Please enter a valid email address (e.g. abc@example.com)',
+    'friends.search_failed': 'Search failed, please try again later',
     'friends.security_code': 'Security Code',
     'friends.show_security_code': 'Show verification code',
     'friends.verify_title_view': 'Security Code',
@@ -668,6 +749,10 @@ const translations: Record<Locale, Record<string, string>> = {
     'admin.stats.total_users': 'Total Users',
     'admin.stats.with_master_key': 'With Master Key',
     'admin.stats.total_entries': 'Total Entries',
+    'admin.stats.no_passkey': 'No Passkey',
+    'admin.passkey_warning': '{count} users have no passkey. Recommend asking them to set one up in case their email becomes inaccessible.',
+    'admin.passkey_missing': 'No passkey',
+    'admin.th.passkeys': 'Passkeys',
     'admin.users_empty': 'No users found.',
     'admin.th.name': 'Name',
     'admin.th.email': 'Email',
@@ -707,8 +792,37 @@ const translations: Record<Locale, Record<string, string>> = {
     'admin.delete_user_title': 'Delete User',
     'admin.delete_user_message': 'Are you sure you want to delete this user and all their data? This action cannot be undone.',
     'admin.delete_user_confirm': 'Delete User',
-    'admin.reset_key_title': 'Reset Master Key',
-    'admin.reset_key_message': 'This will delete the user\'s master key, crypto identity, and prekeys. They will need to re-setup their master key. Their entries will be preserved but decryption keys will be cleared. Continue?',
+    'admin.entries': 'Entries',
+    'admin.entries_title': '\'s entries',
+    'admin.entries_delete_confirm': 'Are you sure you want to delete this public entry?',
+    'admin.entries_delete_success': 'Public entry deleted successfully',
+    'admin.entries_empty': 'No entries for this user.',
+    'admin.entries.th.title': 'Title',
+    'admin.entries.th.visibility': 'Visibility',
+    'admin.entries.th.date': 'Date',
+    'admin.entries.th.actions': 'Actions',
+    'admin.entries.delete': 'Delete',
+    'admin.entries.title_entry': 'Entry',
+    'admin.tab.s3': 'S3 Cleanup',
+    'admin.logins': 'Logins',
+    'admin.login_records_title': 'Login Records',
+    'admin.login_records_empty': 'No login records found.',
+    'admin.login_records.time': 'Time',
+    'admin.login_records.ip': 'IP',
+    'admin.login_records.method': 'Method',
+    'admin.s3.scan': 'Scan Orphans',
+    'admin.s3.delete_all': 'Delete All ({count})',
+    'admin.s3.deleted': 'Deleted {deleted} objects ({failed} failed)',
+    'admin.s3.empty': 'No orphaned S3 objects found.',
+    'admin.s3.scan_hint': 'Click "Scan Orphans" to search for stale or unlinked objects.',
+    'admin.s3.th.object_id': 'Object ID',
+    'admin.s3.th.user_id': 'User ID',
+    'admin.s3.th.kind': 'Kind',
+    'admin.s3.th.status': 'Status',
+    'admin.s3.th.size': 'Size',
+    'admin.s3.th.reason': 'Reason',
+    'admin.s3.reason_stale': 'Stale Presigned',
+    'admin.s3.reason_orphaned': 'Orphaned',
   },
 };
 
@@ -755,19 +869,29 @@ export function setSsrLocale(locale: Locale) {
 
 export function useTranslation() {
   const [locale, setLocaleState] = useState<Locale>('zh-TW');
-  const [mounted, setMounted] = useState(false);
-  const localeRef = useRef(_ssrLocale);
 
-  useEffect(() => {
+  // `false` during SSR/hydration, `true` on the client. Using
+  // `useSyncExternalStore` avoids a synchronous setState inside an effect.
+  const mounted = useSyncExternalStore(
+    () => () => { },
+    () => true,
+    () => false,
+  );
+
+  // Adopt the persisted locale once we are on the client. Adjusting state
+  // during render is the React-recommended alternative to setState-in-effect.
+  if (mounted && locale === 'zh-TW') {
     const actual = getLocale();
-    localeRef.current = actual;
-    setMounted(true);
-    setLocaleState(actual);
-  }, []);
+    if (actual !== locale) {
+      setLocaleState(actual);
+    }
+  }
 
   const t = useCallback(
     (key: string, params?: Record<string, string | number>) => {
-      const effectiveLocale = mounted ? locale : localeRef.current;
+      // Before hydration, fall back to the SSR locale so the server and the
+      // first client render agree.
+      const effectiveLocale = mounted ? locale : _ssrLocale;
       let text = translations[effectiveLocale]?.[key] || translations['en']?.[key] || key;
       if (params) {
         Object.entries(params).forEach(([k, v]) => {

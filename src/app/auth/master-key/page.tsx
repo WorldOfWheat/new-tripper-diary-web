@@ -23,7 +23,7 @@ export default function MasterKeyPage() {
         } else if (state.stage === "unauthenticated") {
             router.replace("/auth/login");
         }
-    }, [state.stage, router]);
+    }, [state, router]);
 
     const needsSetup =
         (state.stage === "oauth_done" && state.needsMasterKeySetup);
@@ -50,8 +50,8 @@ export default function MasterKeyPage() {
             } else {
                 await verifyMasterPassword(password);
             }
-        } catch (err) {
-            setError(err instanceof Error ? err.message : t("auth.master_key.error"));
+        } catch {
+            setError(t("auth.master_key.error_try_again"));
         } finally {
             setLoading(false);
         }

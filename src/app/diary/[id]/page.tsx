@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, Loader2, AlertTriangle, X, Clock } from "lucide-react";
+import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, AlertTriangle, X } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -72,7 +72,7 @@ export default function DiaryViewPage() {
                 const hasManifest = data.payload_manifest_cipher != null;
 
                 // Determine if this is our own entry or a friend's entry
-                const ownerId = (data as any).owner?.user_id || (data as any).user_id;
+                const ownerId = data.owner?.user_id || data.user_id;
                 const isOwnEntry = ownerId === state.userId;
                 setIsOwnEntry(isOwnEntry);
 
@@ -186,7 +186,6 @@ export default function DiaryViewPage() {
             }
         };
         load();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [state.stage, id, state]);
 
     const handleDelete = useCallback(async () => {

@@ -2,25 +2,26 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, ExternalLink, KeyRound, Eye, EyeOff, Trash2 } from "lucide-react";
+import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, History, Globe, MessageCircle, Copy, KeyRound, Eye, EyeOff, Trash2, Pencil } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { api } from "@/lib/api";
+import { api, type ApiEntrySummary, type FriendSecretItem } from "@/lib/api";
 import { formatDateTime } from "@/lib/formatDate";
-import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
+import { signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import type { CipherEnvelope } from "@/lib/crypto/types";
-import { Modal } from "@/components/ui/Modal";
+import { Modal, ConfirmModal } from "@/components/ui/Modal";
 
 interface LoginRecord {
     id: string;
     ip_address: string;
     auth_method: string;
+    success?: boolean;
     created_at: string;
 }
 
 // Change Master Key card component (extracted to prevent re-mount on parent re-render)
-function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: any) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
+function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: Record<string, string | number>) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
     const [open, setOpen] = useState(false);
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
@@ -54,32 +55,138 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             const oldProofB64 = await signChallenge(masterKey, challengeB64);
             const newSetup = await setupMasterKey(newPassword);
 
-            let newPrivateKeysWrapped: CipherEnvelope | undefined;
+            const sodium = (await import("libsodium-wrappers-sumo")).default;
+            await sodium.ready;
+            const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
+            const { unwrapIdentityPrivateKeys, wrapIdentityPrivateKeys, restoreIdentityFromBundle, deriveLegacyIdentityKeys } =
+                await import("@/lib/crypto/identity");
+            const { unwrapPrekeyPrivateKey, wrapPrekeyPrivateKey } = await import("@/lib/crypto/prekeys");
+
+            const identity = await api.getCryptoIdentity();
+
+            // Re-wrap the SAME identity private keys with the new Master Key.
+            // The identity key pair is long-lived: its public keys must NOT change,
+            // otherwise all previously signed prekeys and friend handshakes break.
+            let newPrivateKeysWrapped: CipherEnvelope;
             try {
-                const identity = await api.getCryptoIdentity();
-                if (identity) {
-                    const sodium = (await import("libsodium-wrappers-sumo")).default;
-                    await sodium.ready;
-                    const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
-                    const unwrappedPk = await unwrapEntryKey(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
-                    newPrivateKeysWrapped = await wrapEntryKey(newSetup.masterKey, unwrappedPk);
-                }
+                const bundle = await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+                const restored = await restoreIdentityFromBundle(bundle);
+                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, restored);
             } catch {
-                // No crypto identity exists; that's fine
+                // Legacy format: the wrapped payload is the raw Ed25519 signing key.
+                // Reconstruct the legacy derived identity so the public keys stay identical.
+                const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
+                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
             }
 
-            await api.changeMasterKey({
+            // Re-wrap every stored one-time prekey private key with the new Master Key.
+            // These live in their own append-only table (NOT in the identity bundle),
+            // so they must be re-wrapped explicitly. Dropping them would silently break
+            // every in-flight X3DH handshake: a sender may already have claimed one of
+            // these prekeys, and the receiver would no longer be able to complete the
+            // matching DH.
+            const storedPrekeyPrivateKeys = await api.listPrekeyPrivateKeys();
+            const rewrappedPrekeyPrivateKeys = (
+                await Promise.all(
+                    (storedPrekeyPrivateKeys.prekeys || []).map(async (pk) => {
+                        try {
+                            const privateKey = await unwrapPrekeyPrivateKey(masterKey, {
+                                ciphertext_b64: pk.ciphertext_b64,
+                                alg: pk.alg,
+                                nonce_b64: pk.nonce_b64,
+                                version: pk.version,
+                            });
+                            const reWrapped = await wrapPrekeyPrivateKey(
+                                newSetup.masterKey,
+                                pk.prekey_id,
+                                privateKey,
+                            );
+                            return {
+                                prekey_id: pk.prekey_id,
+                                ciphertext_b64: reWrapped.ciphertext_b64,
+                                alg: reWrapped.alg,
+                                nonce_b64: reWrapped.nonce_b64,
+                                version: reWrapped.version,
+                            };
+                        } catch (err) {
+                            // A prekey we cannot unwrap (e.g. legacy bundle-only key) is
+                            // skipped rather than aborting the whole re-key.
+                            console.warn(`Skipping prekey ${pk.prekey_id} during re-key:`, err);
+                            return null;
+                        }
+                    }),
+                )
+            ).filter((p): p is NonNullable<typeof p> => p !== null);
+
+            // Fetch all entries (with cursor pagination) and friend secrets
+            const [friendSecretsRes] = await Promise.all([
+                api.getFriendSecrets(),
+            ]);
+
+            // Paginate through all entries to handle any number of diaries
+            const allEntries: ApiEntrySummary[] = [];
+            let cursor: string | undefined;
+            while (true) {
+                const page = await api.getEntries({ limit: 200, cursor });
+                allEntries.push(...(page.entries || []));
+                if (!page.next_cursor) break;
+                cursor = page.next_cursor;
+            }
+
+            // Re-wrap all entry keys with new master key
+            const rewrappedEntries = await Promise.all(
+                allEntries.map(async (entry) => {
+                    // Get entry detail to get the wrapped entry key
+                    const entryDetail = await api.getEntry(entry.entry_id);
+                    if (!entryDetail.entry_key_wrapped_by_master) return null;
+                    // Unwrap with old master key, re-wrap with new master key
+                    const entryKey = await unwrapEntryKey(masterKey, entryDetail.entry_key_wrapped_by_master);
+                    const reWrapped = await wrapEntryKey(newSetup.masterKey, entryKey);
+                    return {
+                        entry_id: entry.entry_id,
+                        entry_key_ciphertext: reWrapped.ciphertext_b64,
+                        entry_key_alg: reWrapped.alg,
+                        entry_key_nonce: reWrapped.nonce_b64,
+                        entry_key_aad: reWrapped.aad_b64 ?? null,
+                        entry_key_version: reWrapped.version,
+                    };
+                })
+            );
+
+            // Re-wrap all friend secrets
+            const rewrappedFriendSecrets = await Promise.all(
+                (friendSecretsRes.secrets || []).map(async (fs: FriendSecretItem) => {
+                    const unwrapped = await unwrapEntryKey(masterKey, {
+                        ciphertext_b64: fs.wrapped_secret.ciphertext_b64,
+                        alg: fs.wrapped_secret.alg,
+                        nonce_b64: fs.wrapped_secret.nonce_b64,
+                        version: fs.wrapped_secret.version,
+                    });
+                    const reWrapped = await wrapEntryKey(newSetup.masterKey, unwrapped);
+                    return {
+                        friend_user_id: fs.friend_user_id,
+                        ciphertext_b64: reWrapped.ciphertext_b64,
+                        alg: reWrapped.alg,
+                        nonce_b64: reWrapped.nonce_b64,
+                        version: reWrapped.version,
+                    };
+                })
+            );
+
+            // Single atomic re-key call
+            await api.reKey({
                 old_challenge_id: challengeId,
                 old_proof_b64: oldProofB64,
                 new_verifier: {
                     verifier_version: 1,
-                    kdf_params: { name: "argon2id", m: newSetup.kdfParams.opslimit, t: 1, p: 1 },
+                    kdf_params: { name: "argon2id", m: newSetup.kdfParams.memlimit, t: newSetup.kdfParams.opslimit, p: 1 },
                     salt_b64: newSetup.kdfParams.salt_b64,
                     verifier_b64: newSetup.verifier_b64,
                 },
-                new_private_keys_wrapped_by_master: newPrivateKeysWrapped || {
-                    ciphertext_b64: "", alg: "XChaCha20-Poly1305", nonce_b64: "", version: 1,
-                },
+                new_private_keys_wrapped_by_master: newPrivateKeysWrapped,
+                entries: rewrappedEntries.filter((e): e is NonNullable<typeof e> => e !== null),
+                friend_secrets: rewrappedFriendSecrets,
+                prekey_private_keys: rewrappedPrekeyPrivateKeys,
             });
 
             onStatus({ type: "success", message: t("settings.master_key.success") });
@@ -89,16 +196,16 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             setCurrentPassword("");
             setNewPassword("");
             setConfirmPassword("");
-        } catch (err: any) {
-            setError(err.message || t("settings.master_key.error"));
+        } catch (err) {
+            setError(err instanceof Error ? err.message : t("settings.master_key.error"));
         } finally {
             setChanging(false);
         }
-    }, [masterKey, currentPassword, newPassword, confirmPassword, t, onStatus]);
+    }, [masterKey, newPassword, confirmPassword, t, onStatus, onLogout]);
 
     return (
         <>
-            <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+            <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                 <div className="flex items-center gap-3 mb-4">
                     <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
                         <KeyRound className="h-5 w-5 text-amber-300" />
@@ -189,9 +296,27 @@ export default function SettingsPage() {
     const [telegramChatId, setTelegramChatId] = useState<string | null>(null);
     const [telegramCode, setTelegramCode] = useState<string | null>(null);
     const [telegramBotUsername, setTelegramBotUsername] = useState<string>("");
+    const [telegramExpiresAt, setTelegramExpiresAt] = useState<string | null>(null);
+    const [telegramCountdown, setTelegramCountdown] = useState<string>("");
     const [telegramLoading, setTelegramLoading] = useState(true);
     const [telegramGenerating, setTelegramGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
+    const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string }[]>([]);
+    const [credentialsLoading, setCredentialsLoading] = useState(true);
+    const [unlinkCredentialId, setUnlinkCredentialId] = useState<string | null>(null);
+    const [renameCredential, setRenameCredential] = useState<{ credential_id: string; display_name: string } | null>(null);
+    const [renameValue, setRenameValue] = useState("");
+    const [renaming, setRenaming] = useState(false);
+
+    // Fetch passkey credentials
+    useEffect(() => {
+        if (state.stage === "authenticated" || state.stage === "oauth_done") {
+            api.passkeyListCredentials()
+                .then((data) => setPasskeyCredentials(data.credentials))
+                .catch(() => { })
+                .finally(() => setCredentialsLoading(false));
+        }
+    }, [state.stage]);
 
     // Redirect to login if not authenticated
     useEffect(() => {
@@ -230,13 +355,14 @@ export default function SettingsPage() {
             const data = await api.requestTelegramLink();
             setTelegramCode(data.code);
             setTelegramBotUsername(data.bot_username);
+            setTelegramExpiresAt(data.expires_at);
             setCopied(false);
-        } catch (err: any) {
-            setStatus({ type: "error", message: err.message || "Failed to generate link code" });
+        } catch (err) {
+            setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to generate link code" });
         } finally {
             setTelegramGenerating(false);
         }
-    }, [t]);
+    }, []);
 
     const handleCopyCode = useCallback(() => {
         if (telegramCode) {
@@ -246,18 +372,75 @@ export default function SettingsPage() {
         }
     }, [telegramCode]);
 
+    // Countdown timer for Telegram verification code
+    useEffect(() => {
+        if (!telegramExpiresAt) return;
+        const expiresMs = new Date(telegramExpiresAt).getTime();
+        const interval = setInterval(() => {
+            const remaining = Math.max(0, Math.floor((expiresMs - Date.now()) / 1000));
+            if (remaining <= 0) {
+                setTelegramCountdown("");
+                setTelegramExpiresAt(null);
+                clearInterval(interval);
+                return;
+            }
+            const mins = Math.floor(remaining / 60);
+            const secs = remaining % 60;
+            setTelegramCountdown(`${mins}:${String(secs).padStart(2, "0")}`);
+        }, 1000);
+        return () => clearInterval(interval);
+    }, [telegramExpiresAt]);
+
     const handleRegisterPasskey = useCallback(async () => {
         setRegistering(true);
         setStatus(null);
         try {
             await registerPasskey();
             setStatus({ type: "success", message: t("settings.passkey.register_success") });
-        } catch (err) {
+            // Refresh credentials list
+            const data = await api.passkeyListCredentials();
+            setPasskeyCredentials(data.credentials);
+        } catch {
             setStatus({ type: "error", message: t("settings.passkey.register_error") });
         } finally {
             setRegistering(false);
         }
     }, [registerPasskey, t]);
+
+    const handleUnlinkPasskey = useCallback(async () => {
+        if (!unlinkCredentialId) return;
+        try {
+            await api.passkeyDeleteCredential(unlinkCredentialId);
+            setPasskeyCredentials((prev) => prev.filter((c) => c.credential_id !== unlinkCredentialId));
+            setStatus({ type: "success", message: t("settings.passkey.unlink_success") });
+        } catch (err) {
+            setStatus({ type: "error", message: err instanceof Error ? err.message : t("settings.passkey.register_error") });
+        } finally {
+            setUnlinkCredentialId(null);
+        }
+    }, [unlinkCredentialId, t]);
+
+    const handleRenamePasskey = useCallback(async () => {
+        if (!renameCredential) return;
+        if (!renameValue.trim()) return;
+        setRenaming(true);
+        try {
+            const result = await api.passkeyRenameCredential(renameCredential.credential_id, renameValue.trim());
+            setPasskeyCredentials((prev) =>
+                prev.map((c) =>
+                    c.credential_id === renameCredential.credential_id
+                        ? { ...c, display_name: result.display_name }
+                        : c
+                )
+            );
+            setStatus({ type: "success", message: t("settings.passkey.rename_success") });
+            setRenameCredential(null);
+        } catch (err) {
+            setStatus({ type: "error", message: err instanceof Error ? err.message : t("settings.passkey.rename_error") });
+        } finally {
+            setRenaming(false);
+        }
+    }, [renameCredential, renameValue, t]);
 
     const methodLabel = (method: string): string => {
         const key = `settings.login_history.method_${method}`;
@@ -269,10 +452,6 @@ export default function SettingsPage() {
     const displayName = state.stage === "authenticated" || state.stage === "oauth_done"
         ? state.displayName
         : "User";
-
-    const userId = state.stage === "authenticated" || state.stage === "oauth_done"
-        ? state.userId
-        : "";
 
     if (state.stage === "loading") {
         return (
@@ -292,7 +471,7 @@ export default function SettingsPage() {
             <div className="relative mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
                 {/* Header */}
                 <div className="text-center mb-10">
-                    <div className="h-16 w-16 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center mx-auto mb-4">
+                    <div className="h-16 w-16 rounded-2xl bg-white/20 flex items-center justify-center mx-auto mb-4">
                         <Shield className="h-8 w-8 text-white" />
                     </div>
                     <h1 className="text-3xl font-bold text-white mb-2">{t("settings.title")}</h1>
@@ -316,7 +495,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Account Info Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-purple-500/20 flex items-center justify-center">
                             <User className="h-5 w-5 text-purple-300" />
@@ -328,24 +507,18 @@ export default function SettingsPage() {
                     </div>
                     <div className="space-y-3">
                         <div className="flex justify-between items-center py-2 border-b border-white/10">
-                            <span className="text-white/60 text-sm">Display Name</span>
+                            <span className="text-white/60 text-sm">{t("settings.account.display_name")}</span>
                             <span className="text-white font-medium">{displayName}</span>
                         </div>
-                        <div className="flex justify-between items-center py-2 border-b border-white/10">
-                            <span className="text-white/60 text-sm">User ID</span>
-                            <span className="text-white/70 font-mono text-xs truncate max-w-[200px]" title={userId}>
-                                {userId}
-                            </span>
-                        </div>
                         <div className="flex justify-between items-center py-2">
-                            <span className="text-white/60 text-sm">Locale</span>
+                            <span className="text-white/60 text-sm">{t("settings.account.locale")}</span>
                             <span className="text-white font-medium">{locale === "zh-TW" ? "繁體中文" : "English"}</span>
                         </div>
                     </div>
                 </div>
 
                 {/* Passkey Management Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-cyan-500/20 flex items-center justify-center">
                             <Fingerprint className="h-5 w-5 text-cyan-300" />
@@ -358,10 +531,45 @@ export default function SettingsPage() {
 
                     <div className="space-y-4">
                         <p className="text-white/60 text-sm leading-relaxed">
-                            Passkeys let you sign in quickly and securely using Face ID, Touch ID,
-                            or your device's screen lock — with no password needed. Each passkey
-                            is unique to your device and can't be phished.
+                            {t("settings.passkey.description")}
                         </p>
+
+                        {credentialsLoading ? (
+                            <div className="flex items-center justify-center py-4">
+                                <div className="h-5 w-5 rounded-full border-2 border-white border-t-transparent animate-spin" />
+                            </div>
+                        ) : passkeyCredentials.length > 0 ? (
+                            <div className="space-y-2 mb-4">
+                                <h3 className="text-sm font-medium text-white/70">{t("settings.passkey.registered_passkeys")}</h3>
+                                {passkeyCredentials.map((cred) => (
+                                    <div key={cred.credential_id} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/10">
+                                        <div className="flex items-center gap-3 min-w-0">
+                                            <Fingerprint className="h-4 w-4 text-cyan-400 flex-shrink-0" />
+                                            <div className="min-w-0">
+                                                <p className="text-sm text-white font-medium truncate">{cred.display_name}</p>
+                                                <p className="text-xs text-white/40">{t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}</p>
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-1 flex-shrink-0">
+                                            <button
+                                                onClick={() => { setRenameCredential({ credential_id: cred.credential_id, display_name: cred.display_name }); setRenameValue(cred.display_name); }}
+                                                className="p-2 rounded-lg text-zinc-400 hover:text-cyan-400 hover:bg-cyan-500/10 transition-colors"
+                                                title={t("settings.passkey.rename")}
+                                            >
+                                                <Pencil className="h-4 w-4" />
+                                            </button>
+                                            <button
+                                                onClick={() => setUnlinkCredentialId(cred.credential_id)}
+                                                className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                                                title={t("settings.passkey.unlink")}
+                                            >
+                                                <Trash2 className="h-4 w-4" />
+                                            </button>
+                                        </div>
+                                    </div>
+                                ))}
+                            </div>
+                        ) : null}
 
                         <Button
                             variant="secondary"
@@ -378,7 +586,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Telegram Notification Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6 mb-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-sky-500/20 flex items-center justify-center">
                             <MessageCircle className="h-5 w-5 text-sky-300" />
@@ -417,8 +625,8 @@ export default function SettingsPage() {
                                         setTelegramLinked(false);
                                         setTelegramChatId(null);
                                         setStatus({ type: "success", message: t("settings.telegram.unlink_success") });
-                                    } catch (err: any) {
-                                        setStatus({ type: "error", message: err.message || "Failed to unlink Telegram" });
+                                    } catch (err) {
+                                        setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to unlink Telegram" });
                                     }
                                 }}
                                 className="w-full bg-red-500/10 text-red-200 hover:bg-red-500/20 border border-red-400/30"
@@ -434,10 +642,10 @@ export default function SettingsPage() {
                             </p>
                             <div className="flex flex-col items-center gap-3 p-4 rounded-xl bg-white/5 border border-white/10">
                                 <p className="text-white/70 text-sm">
-                                    1. Open Telegram and search for <span className="text-cyan-300 font-mono">@{telegramBotUsername}</span>
+                                    {t("settings.telegram.step1", { botUsername: `@${telegramBotUsername}` })}
                                 </p>
                                 <p className="text-white/70 text-sm">
-                                    2. Send the following command to the bot:
+                                    {t("settings.telegram.step2")}
                                 </p>
                                 <div className="flex items-center gap-2 w-full">
                                     <code className="flex-1 p-3 rounded-lg bg-black/30 text-cyan-300 font-mono text-sm text-center border border-white/10 select-all">
@@ -455,7 +663,7 @@ export default function SettingsPage() {
                                 </div>
                             </div>
                             <p className="text-white/40 text-xs text-center">
-                                {t("settings.telegram.code_expires")}
+                                {telegramCountdown ? t("settings.telegram.code_expires", { time: telegramCountdown }) : t("settings.telegram.code_expired")}
                             </p>
                         </div>
                     ) : (
@@ -484,7 +692,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Login History Card */}
-                <div className="bg-white/[0.15] backdrop-blur-md border border-white/20 rounded-2xl p-6">
+                <div className="card-glass border border-white/20 rounded-2xl p-6">
                     <div className="flex items-center gap-3 mb-4">
                         <div className="h-10 w-10 rounded-lg bg-amber-500/20 flex items-center justify-center">
                             <History className="h-5 w-5 text-amber-300" />
@@ -508,28 +716,84 @@ export default function SettingsPage() {
                                     <tr className="border-b border-white/10">
                                         <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.time")}</th>
                                         <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.method")}</th>
+                                        <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.result")}</th>
                                         <th className="text-left py-2 text-white/50 font-medium">{t("settings.login_history.ip")}</th>
                                     </tr>
                                 </thead>
                                 <tbody>
-                                    {loginRecords.map((record) => (
-                                        <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
-                                            <td className="py-3 pr-4 text-white/80 whitespace-nowrap">{formatDateTime(record.created_at)}</td>
-                                            <td className="py-3 pr-4 text-white/80">
-                                                <span className="inline-flex items-center gap-1.5">
-                                                    <Globe className="h-3.5 w-3.5 text-amber-400/70" />
-                                                    {methodLabel(record.auth_method)}
-                                                </span>
-                                            </td>
-                                            <td className="py-3 text-white/60 font-mono text-xs">{record.ip_address}</td>
-                                        </tr>
-                                    ))}
+                                    {loginRecords.map((record) => {
+                                        const isSuccess = record.success !== false;
+                                        return (
+                                            <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
+                                                <td className="py-3 pr-4 text-white/80 whitespace-nowrap">{formatDateTime(record.created_at)}</td>
+                                                <td className="py-3 pr-4 text-white/80">
+                                                    <span className="inline-flex items-center gap-1.5">
+                                                        <Globe className="h-3.5 w-3.5 text-amber-400/70" />
+                                                        {methodLabel(record.auth_method)}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 pr-4">
+                                                    <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium ${isSuccess
+                                                        ? "bg-green-500/15 text-green-300 border border-green-400/20"
+                                                        : "bg-red-500/15 text-red-300 border border-red-400/20"
+                                                        }`}>
+                                                        {isSuccess
+                                                            ? <CheckCircle className="h-3 w-3" />
+                                                            : <AlertCircle className="h-3 w-3" />
+                                                        }
+                                                        {isSuccess ? t("settings.login_history.success") : t("settings.login_history.failed")}
+                                                    </span>
+                                                </td>
+                                                <td className="py-3 text-white/60 font-mono text-xs">{record.ip_address}</td>
+                                            </tr>
+                                        );
+                                    })}
                                 </tbody>
                             </table>
                         </div>
                     )}
                 </div>
             </div>
+
+            <ConfirmModal
+                open={!!unlinkCredentialId}
+                onClose={() => setUnlinkCredentialId(null)}
+                onConfirm={handleUnlinkPasskey}
+                title={t("settings.passkey.unlink")}
+                message={t("settings.passkey.unlink_confirm")}
+                confirmLabel={t("settings.passkey.unlink")}
+            />
+
+            {renameCredential && (
+                <Modal
+                    open={!!renameCredential}
+                    onClose={() => { if (!renaming) { setRenameCredential(null); } }}
+                    title={t("settings.passkey.rename")}
+                    footer={
+                        <div className="flex justify-end gap-2">
+                            <Button variant="ghost" onClick={() => setRenameCredential(null)} disabled={renaming}>
+                                {t("common.cancel")}
+                            </Button>
+                            <Button variant="primary" onClick={handleRenamePasskey} loading={renaming}
+                                disabled={renaming || !renameValue.trim()}>
+                                {renaming ? t("common.loading") : t("settings.passkey.rename")}
+                            </Button>
+                        </div>
+                    }
+                >
+                    <div>
+                        <label className="block text-sm text-white/60 mb-1">{t("settings.passkey.rename_label")}</label>
+                        <input
+                            type="text"
+                            value={renameValue}
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                            placeholder={renameCredential.display_name}
+                            autoFocus
+                        />
+                    </div>
+                </Modal>
+            )}
         </div>
     );
 }

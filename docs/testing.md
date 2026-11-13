@@ -1,5 +1,7 @@
 # Testing
 
+> 繁體中文：[zh-tw/testing.md](zh-tw/testing.md)
+
 > Four independent test layers: Vitest crypto units, Playwright API integration,
 > Playwright browser e2e, and Playwright RWD device profiles. Any layer can run
 > on its own.

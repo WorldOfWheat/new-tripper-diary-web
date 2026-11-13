@@ -136,6 +136,7 @@ tripper-diary-web/
 | [docs/crypto.md](docs/crypto.md) | E2EE primitives, key hierarchy, X3DH handshake, safety codes, threat model |
 | [docs/testing.md](docs/testing.md) | Vitest, Playwright API/e2e, RWD profiles, Lighthouse |
 | [docs/development.md](docs/development.md) | Local setup, scripts, environment, Docker builds, troubleshooting |
+| [docs/zh-tw/](docs/zh-tw/architecture.md) | 繁體中文（zh-TW）：[架構](docs/zh-tw/architecture.md)、[密碼學](docs/zh-tw/crypto.md)、[測試](docs/zh-tw/testing.md)、[開發](docs/zh-tw/development.md) |
 | [RWD_TESTING.md](RWD_TESTING.md) | Detailed responsive testing guide |
 
 ## Scripts

@@ -1,5 +1,7 @@
 # Client-Side E2EE Design
 
+> 繁體中文：[zh-tw/crypto.md](zh-tw/crypto.md)
+
 > All cryptography runs in the browser. The server stores ciphertext and public
 > keys only. This document describes the primitives and flows implemented in
 > `src/lib/crypto/`.

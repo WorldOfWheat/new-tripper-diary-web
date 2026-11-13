@@ -1,5 +1,7 @@
 # Web Architecture
 
+> 繁體中文：[zh-tw/architecture.md](zh-tw/architecture.md)
+
 > How the Tripper Diary frontend is structured. See the [README](../README.md)
 > for setup, [crypto.md](crypto.md) for the E2EE design, and
 > [testing.md](testing.md) for the test layers.

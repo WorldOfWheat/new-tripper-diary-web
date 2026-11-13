@@ -1,5 +1,7 @@
 # Development Guide
 
+> 繁體中文：[zh-tw/development.md](zh-tw/development.md)
+
 > Local setup, scripts, environment, and builds. See the [README](../README.md)
 > for the feature overview and [architecture.md](architecture.md) for internals.
 

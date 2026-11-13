@@ -11,16 +11,16 @@ All encryption, decryption, and key management happens in the browser using the 
 | Framework | [Next.js](https://nextjs.org/) 16 (App Router)                                       |
 | Language  | [TypeScript](https://www.typescriptlang.org/)                                        |
 | UI        | [Tailwind CSS](https://tailwindcss.com/) v4, [Lucide](https://lucide.dev/) icons     |
-| Crypto    | [libsodium-wrappers-sumo](https://github.com/jedisct1/libsodium.js) (Web Crypto API) |
+| Crypto    | [libsodium-wrappers-sumo](https://github.com/jedisct1/libsodium.js) (WASM) + Web Crypto (SHA-256) |
 | State     | React Context + hooks                                                                |
-| Auth      | OAuth 2.0 (Google, GitHub), WebAuthn / Passkey, Master Key (Argon2id)                |
+| Auth      | OAuth 2.0 (Google, GitHub, Keycloak), WebAuthn / Passkey, Master Key (Argon2id)      |
 | Storage   | S3 presigned URLs via backend API                                                    |
 | Testing   | [Vitest](https://vitest.dev/) (unit), [Playwright](https://playwright.dev/) (e2e)    |
 | Runtime   | Node.js 22, pnpm 10                                                                  |
 
 ## Features
 
-- **OAuth login** — Sign in with Google or GitHub
+- **OAuth login** — Sign in with Google, GitHub, or Keycloak
 - **Passkey / WebAuthn** — passwordless authentication (platform authenticators)
 - **Master Key** — Argon2id-based master password for E2EE key wrapping
 - **Crypto identity** — Ed25519 + X25519 key pairs generated & stored client-side
@@ -30,6 +30,7 @@ All encryption, decryption, and key management happens in the browser using the 
 - **Entry sharing** — share encrypted entry keys with friends
 - **Public wall** — browse public entries from all users
 - **Friends wall** — browse friends' entries
+- **Bulk import & export** — import entries from files, export all diaries as a ZIP
 - **Dark mode** — system-aware theme toggle
 - **Responsive** — mobile-first design with psychedelic UI theme
 - **I18n** — English and Traditional Chinese (zh-TW)
@@ -91,7 +92,6 @@ tripper-diary-web/
 │   │   ├── auth/
 │   │   │   ├── login/          # OAuth login page
 │   │   │   └── master-key/     # Master key setup/verify page
-│   │   ├── contact/
 │   │   ├── diary/
 │   │   │   ├── [id]/           # View/edit single entry
 │   │   │   ├── new/            # Create new entry
@@ -101,26 +101,42 @@ tripper-diary-web/
 │   │   ├── help/
 │   │   └── settings/           # User settings
 │   ├── components/
-│   │   ├── friends/            # Friend-related components
+│   │   ├── diary/              # BulkImportModal
+│   │   ├── friends/            # VerifyFriendModal (safety codes)
 │   │   ├── layout/             # Navbar, Footer
 │   │   ├── providers/          # Auth, Theme, RuntimeConfig providers
-│   │   └── ui/                 # Button, Modal, PsychedelicBackground, etc.
+│   │   └── ui/                 # Button, Modal, DatePicker, psychedelic visuals
 │   └── lib/
 │       ├── crypto/             # E2EE crypto (key generation, encryption, handshake)
 │       │   └── __tests__/      # Crypto unit tests
 │       ├── api.ts              # API client (all backend endpoints)
-│       ├── storage.ts          # Secure local storage wrapper
-│       ├── i18n.ts             # Internationalization
+│       ├── storage.ts          # IndexedDB-backed secure storage wrapper
+│       ├── i18n.ts             # Internationalization (en / zh-TW)
 │       ├── formatDate.ts       # Date formatting utilities
-│       └── exportArchive.ts    # Archive export logic
-├── e2e/                        # Playwright end-to-end tests
+│       └── exportArchive.ts    # ZIP archive export logic
+├── docs/                       # Detailed documentation (see below)
+├── e2e/                        # Playwright API, browser, and responsive tests
 ├── public/                     # Static assets
 ├── Dockerfile                  # Multi-stage production build
 ├── docker-entrypoint.sh        # Docker runtime entrypoint
 ├── next.config.ts              # Next.js configuration + security headers
+├── vitest.config.ts            # Vitest config (@ alias, node environment)
+├── playwright.config.ts        # Playwright projects (api, chromium, RWD devices)
+├── lighthouserc.js             # Lighthouse CI configuration
+├── RWD_TESTING.md              # Responsive testing strategy
 ├── package.json                # v0.1.0
 └── README.md
 ```
+
+## Documentation
+
+| Document | Contents |
+| -------- | -------- |
+| [docs/architecture.md](docs/architecture.md) | App Router structure, providers, runtime config, API client, data flow |
+| [docs/crypto.md](docs/crypto.md) | E2EE primitives, key hierarchy, X3DH handshake, safety codes, threat model |
+| [docs/testing.md](docs/testing.md) | Vitest, Playwright API/e2e, RWD profiles, Lighthouse |
+| [docs/development.md](docs/development.md) | Local setup, scripts, environment, Docker builds, troubleshooting |
+| [RWD_TESTING.md](RWD_TESTING.md) | Detailed responsive testing guide |
 
 ## Scripts
 
@@ -134,11 +150,18 @@ tripper-diary-web/
 | `pnpm test:watch`     | Run Vitest in watch mode                       |
 | `pnpm test:e2e`       | Run Playwright browser e2e tests (chromium)    |
 | `pnpm test:api`       | Run Playwright API integration tests (no browser) |
+| `pnpm test:rwd`       | Run responsive tests on all four device profiles |
+| `pnpm test:rwd:chrome` | Responsive tests — Pixel 7                    |
+| `pnpm test:rwd:safari` | Responsive tests — iPhone 14                  |
+| `pnpm test:rwd:small` | Responsive tests — Galaxy S5 (narrow)          |
+| `pnpm test:rwd:tablet` | Responsive tests — iPad Mini                  |
+| `pnpm test:rwd:report` | Open the last Playwright report               |
+| `pnpm lighthouse`     | Run Lighthouse CI (mobile perf/a11y/touch)     |
 
 ## Testing
 
-The project has three layers of tests. They are independent — you can run any
-one of them on its own.
+The project has independent test layers — you can run any one of them on its
+own.
 
 | Layer             | Runner     | Location                       | What it covers                                              |
 | ----------------- | ---------- | ------------------------------ | ----------------------------------------------------------- |
@@ -146,6 +169,10 @@ one of them on its own.
 | API integration   | Playwright | `e2e/api-integration.spec.ts`  | Auth, crypto identity, prekeys, entries CRUD, error shapes  |
 | Friend & sharing  | Playwright | `e2e/friends-integration.spec.ts` | Full handshake, safety codes, entry-key sharing          |
 | Browser e2e       | Playwright | `e2e/diary-create.spec.ts`     | Real UI flows in a headless browser                         |
+| Responsive (RWD)  | Playwright | `e2e/responsive.spec.ts`       | Layout/overflow on Pixel 7, iPhone 14, Galaxy S5, iPad Mini |
+| Lighthouse        | `@lhci/cli`| `lighthouserc.js`              | Mobile performance, accessibility, touch targets            |
+
+See [docs/testing.md](docs/testing.md) for details.
 
 ### Crypto unit tests (Vitest)
 
@@ -156,12 +183,8 @@ pnpm test          # single run
 pnpm test:watch    # watch mode
 ```
 
-> **Known issue:** `src/lib/crypto/__tests__/friends.test.ts` currently fails to
-> load because Vitest cannot resolve the `@/` path alias used by
-> `src/lib/crypto/friends.ts` (it imports `@/lib/storage`). The suite reports
-> `no tests` rather than a test failure. The behaviour it intends to cover is
-> exercised end-to-end by `e2e/friends-integration.spec.ts`. Fixing this needs
-> an `alias` entry in the Vitest config.
+> Vitest mirrors the tsconfig `@/* → ./src/*` path alias via `vitest.config.ts`,
+> so crypto modules that import `@/lib/...` resolve correctly under test.
 
 ### API integration tests (Playwright)
 
@@ -253,8 +276,11 @@ they assert security properties, not just HTTP status codes:
 | Variable              | Required | Default                 | Description          |
 | --------------------- | -------- | ----------------------- | -------------------- |
 | `NEXT_PUBLIC_API_URL` | Yes      | `http://localhost:8000` | Backend API base URL |
+| `API_URL`             | No       | —                       | Runtime-only override read by the `RuntimeConfig` server component; not inlined at build time, so preferred for Docker/k8s |
+| `NEXT_PUBLIC_APP_URL` | No       | `http://localhost:3000` | App base URL used by Playwright |
+| `NEXT_PUBLIC_GIT_HASH`| No       | git short hash          | Commit hash displayed in the UI |
 
-The API URL is read at **request time** via the `RuntimeConfig` server component, allowing runtime override in Docker deployments.
+The API URL is read at **request time** via the `RuntimeConfig` server component (`window.__RUNTIME_CONFIG__`), allowing runtime overrides in Docker deployments. Resolution order: `window.__RUNTIME_CONFIG__.NEXT_PUBLIC_API_URL` → `API_URL` → `NEXT_PUBLIC_API_URL`. See [docs/development.md](docs/development.md#environment-variables).
 
 ## Production Build
 

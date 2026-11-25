@@ -154,6 +154,20 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 - 每個信封都帶 `alg`、`nonce_b64`、選用 `aad_b64` 與 `version`；解密會拒絕不支援的
   演算法與驗證失敗。
 
+## 標籤與本機全文搜尋
+
+- `title` 與 `tags` 是**明文中介資料**，與日期、字數、可見性一起存在 PostgreSQL。
+  標籤會做 NFKC 正規化、casefold 比對、去重，並以使用者為範圍。伺服器因此可以
+  篩選與統計標籤；代價是標籤名稱和標題一樣對營運者可見。
+- 日記內文仍為密文，所以全文搜尋在瀏覽器執行。`searchIndex.ts` 會增量抓取使用者
+  可解密的日記、解密文字（Master Key 或本機 fallback key），並快取到
+  `tripper_diary_search` IndexedDB。`searchText.ts` 在本機計分與產生摘要，
+  不會上傳任何查詢或內文。
+- 索引以 `entry_id` 為鍵，當 `updated_at`、標題或標籤變更時重建。只有標籤的
+  PATCH 會明確更新 `updated_at`，讓 client 能偵測到。
+- 索引在裝置上以明文存在。登出、401、切換使用者時會清除，但單純關閉分頁不會。
+  這是 `SECURITY.md` 所述本機威脅面的一部分。
+
 ## 與朋友分享日記
 
 `encryptEntryKeyForFriend(sharedSecret, entryKey)` 以朋友的共享密鑰包裝 entry key；

@@ -9,6 +9,7 @@ import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { PsychedelicSpinner } from "@/components/ui/PsychedelicSpinner";
+import { TagInput } from "@/components/diary/TagInput";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import type { CipherEnvelope } from "@/lib/crypto/types";
@@ -22,6 +23,7 @@ interface Draft {
     content: string;
     date: string;
     starred: boolean;
+    tags?: string[];
     savedAt: string;
 }
 
@@ -135,6 +137,8 @@ function EditorContent() {
         () => initialDraft?.date ?? new Date().toISOString().slice(0, 10),
     );
     const [starred, setStarred] = useState(() => initialDraft?.starred ?? false);
+    const [tags, setTags] = useState<string[]>(() => initialDraft?.tags ?? []);
+    const [tagSuggestions, setTagSuggestions] = useState<string[]>([]);
     const [visibility, setVisibility] = useState<'private' | 'friends' | 'public'>('private');
     const [images, setImages] = useState<ImageFile[]>([]);
     const [saving, setSaving] = useState(false);
@@ -166,6 +170,7 @@ function EditorContent() {
                 setTitle(entry.title);
                 setDate(entry.occurred_on?.slice(0, 10) || new Date().toISOString().slice(0, 10));
                 setStarred(entry.starred);
+                setTags(entry.tags ?? []);
                 setVisibility(entry.visibility === "public" || entry.visibility === "friends" ? entry.visibility : "private");
 
                 // Try to decrypt and load content
@@ -227,13 +232,27 @@ function EditorContent() {
     useEffect(() => {
         if (!hasContent || saving) return;
         const timer = setTimeout(() => {
-            const draft: Draft = { title, content, date, starred, savedAt: new Date().toISOString() };
+            const draft: Draft = { title, content, date, starred, tags, savedAt: new Date().toISOString() };
             localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
             setDraftSaved(true);
             setTimeout(() => setDraftSaved(false), 2000);
         }, 1000);
         return () => clearTimeout(timer);
-    }, [title, content, date, starred, hasContent, saving]);
+    }, [title, content, date, starred, tags, hasContent, saving]);
+
+    // Tag autocomplete suggestions
+    useEffect(() => {
+        if (state.stage !== "authenticated") return;
+        let cancelled = false;
+        api.getTags()
+            .then((res) => {
+                if (!cancelled) setTagSuggestions((res.tags ?? []).map((tag) => tag.name));
+            })
+            .catch(() => {
+                // Suggestions are optional; ignore failures.
+            });
+        return () => { cancelled = true; };
+    }, [state.stage]);
 
     // Lazy-load entry dates when calendar is first opened, with caching
     useEffect(() => {
@@ -392,6 +411,7 @@ function EditorContent() {
                 occurred_on: date,
                 visibility,
                 word_count: wordCount,
+                tags,
                 entry_key_wrapped_by_master: entryKeyWrapped ?? null,
                 payload_manifest_cipher: manifestCipher ?? null,
                 payload_objects: {
@@ -409,6 +429,7 @@ function EditorContent() {
                     starred: entryPayload.starred,
                     occurred_on: entryPayload.occurred_on,
                     visibility: entryPayload.visibility,
+                    tags: entryPayload.tags,
                 });
 
                 // If the entry is encrypted (non-public), update the payload references
@@ -461,11 +482,12 @@ function EditorContent() {
         } finally {
             setSaving(false);
         }
-    }, [title, content, date, starred, visibility, images, state, router, editId]);
+    }, [title, content, date, starred, tags, visibility, images, state, router, editId]);
 
     const handleClear = () => {
         setTitle("");
         setContent("");
+        setTags([]);
         setImages([]);
         localStorage.removeItem(DRAFT_KEY);
         setClearConfirmOpen(false);
@@ -600,6 +622,14 @@ function EditorContent() {
                     className="mb-6"
                     onOpen={() => setCalendarOpened(true)}
                 />
+                <div className="mb-6">
+                    <TagInput
+                        value={tags}
+                        onChange={setTags}
+                        suggestions={tagSuggestions}
+                        disabled={saving}
+                    />
+                </div>
                 <textarea
                     value={content}
                     onChange={(e) => setContent(e.target.value)}

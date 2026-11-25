@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
+import { useState, useRef, useCallback, useMemo } from "react";
 import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/Button";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { useTranslation } from "@/lib/i18n";
+import { parseTags } from "@/lib/tags";
 
 interface ImportResult {
     fileName: string;
@@ -61,6 +62,8 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
     const [results, setResults] = useState<ImportResult[]>([]);
     const [status, setStatus] = useState<"select" | "importing" | "done">("select");
     const [dragOver, setDragOver] = useState(false);
+    const [tagsInput, setTagsInput] = useState("");
+    const importTags = useMemo(() => parseTags(tagsInput), [tagsInput]);
 
     const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const selected = Array.from(e.target.files || []);
@@ -134,6 +137,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
 
                 await api.createEntry({
                     title: parsed.title, starred: false, occurred_on: parsed.date, visibility: "private",
+                    tags: importTags,
                     entry_key_wrapped_by_master: entryKeyWrapped, payload_manifest_cipher: manifestCipher,
                     payload_objects: { text_object_id: uploadObj.object_id, image_object_ids: [] },
                 });
@@ -158,6 +162,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
 
                 await api.createEntry({
                     title: parsed.title, starred: false, occurred_on: parsed.date, visibility: "public",
+                    tags: importTags,
                     payload_objects: { text_object_id: uploadObj.object_id, image_object_ids: [] },
                 });
 
@@ -166,7 +171,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
         } catch (err) {
             return { fileName: file.name, status: "error", title: file.name, message: err instanceof Error ? err.message : "Unknown error" };
         }
-    }, [masterKey]);
+    }, [masterKey, importTags]);
 
     const startImport = useCallback(async () => {
         if (files.length === 0) return;
@@ -203,6 +208,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
     const handleReset = useCallback(() => {
         setFiles([]);
         setResults([]);
+        setTagsInput("");
         setStatus("select");
         if (fileInputRef.current) {
             fileInputRef.current.value = "";
@@ -265,6 +271,20 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                                 accept=".txt"
                                 onChange={handleFileSelect}
                                 className="hidden"
+                            />
+                        </div>
+
+                        <div>
+                            <label htmlFor="bulk-import-tags" className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                                {t("diary.import.tags")}
+                            </label>
+                            <input
+                                id="bulk-import-tags"
+                                type="text"
+                                value={tagsInput}
+                                onChange={(event) => setTagsInput(event.target.value)}
+                                placeholder={t("diary.tags.placeholder")}
+                                className="w-full rounded-xl border border-purple-200 bg-white px-4 py-2.5 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-purple-400 dark:border-purple-800 dark:bg-zinc-900 dark:text-zinc-100"
                             />
                         </div>
 

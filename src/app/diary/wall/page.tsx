@@ -80,6 +80,15 @@ export default function FriendsWallPage() {
                                 <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 mb-2">
                                     {entry.title || "Untitled"}
                                 </h3>
+                                {entry.tags && entry.tags.length > 0 && (
+                                    <div className="flex flex-wrap gap-1.5 mb-2">
+                                        {entry.tags.map((tag) => (
+                                            <span key={tag} className="rounded-full bg-purple-100 dark:bg-purple-900/40 px-2 py-0.5 text-xs text-purple-700 dark:text-purple-300">
+                                                #{tag}
+                                            </span>
+                                        ))}
+                                    </div>
+                                )}
                                 <p className="text-sm text-zinc-500 dark:text-zinc-400">
                                     {formatDate(entry.occurred_on || entry.created_at)}
                                 </p>

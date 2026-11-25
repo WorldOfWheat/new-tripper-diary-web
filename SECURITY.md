@@ -40,8 +40,12 @@ not from a compromised client.
 - **ZIP export is plaintext.** It is not protected by E2EE.
 - A stolen signed-in browser exposes the in-memory Master Key for up to 30
   minutes; there is no server-side remote wipe.
-- Entry titles, dates, word counts, visibility, object sizes, and the social
-  graph are visible to the server.
+- Entry titles, **tags**, dates, word counts, visibility, object sizes, and the
+  social graph are visible to the server.
+- The local full-text search index stores decrypted entry text in IndexedDB. It
+  is cleared on logout, 401, and user switch, but persists across browser
+  restarts while the session remains valid. Treat the device as sensitive and
+  log out on shared machines.
 - A `friends`-visibility entry created before the friendship and without a
   `Share` record returns 404 to the friend.
 - Browser storage can be cleared by the user or the browser; wrapped keys and

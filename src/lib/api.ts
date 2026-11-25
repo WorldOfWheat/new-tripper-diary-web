@@ -58,6 +58,10 @@ export class ApiOfflineError extends Error {
 function redirectToLogin() {
   if (typeof window !== "undefined") {
     secureStorage.clear().catch(() => { });
+    // The local full-text index holds decrypted content; drop it with the session.
+    import("@/lib/searchIndex")
+      .then(({ clearSearchIndex }) => clearSearchIndex())
+      .catch(() => { });
   }
   // Use window.location to force full page reload and reset all React state
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/login")) {
@@ -325,9 +329,20 @@ export interface ApiEntrySummary {
   title: string;
   starred: boolean;
   occurred_on: string;
+  visibility?: string;
   word_count?: number;
+  tags?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface TagCount {
+  name: string;
+  count: number;
+}
+
+export interface ListTagsResponse {
+  tags: TagCount[];
 }
 
 export interface ListEntriesResponse {
@@ -341,6 +356,8 @@ export interface ApiEntryDetail {
   starred: boolean;
   occurred_on: string;
   visibility?: string;
+  word_count?: number;
+  tags?: string[];
   created_at: string;
   updated_at: string;
   /** Present when the entry belongs to another user (shared/friend entry). */
@@ -360,6 +377,7 @@ export interface CreateEntryRequest {
   starred: boolean;
   occurred_on: string;
   visibility: 'private' | 'friends' | 'public';
+  tags?: string[];
   entry_key_wrapped_by_master?: CipherEnvelope | null;
   payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: { text_object_id: string; image_object_ids: string[] };
@@ -376,6 +394,7 @@ export interface PatchEntryRequest {
   starred?: boolean | null;
   occurred_on?: string | null;
   visibility?: 'private' | 'friends' | 'public' | null;
+  tags?: string[] | null;
 }
 
 export interface ReplaceEntryPayloadRequest {
@@ -392,6 +411,7 @@ export interface ListEntriesParams {
   from?: string | null;
   to?: string | null;
   starred?: boolean | null;
+  tag?: string | null;
   sort?: 'occurred_on_desc' | 'occurred_on_asc' | string;
   limit?: number;
   cursor?: string | null;
@@ -901,6 +921,7 @@ export const api = {
     if (params.from) searchParams.set('from', params.from);
     if (params.to) searchParams.set('to', params.to);
     if (params.starred !== undefined && params.starred !== null) searchParams.set('starred', String(params.starred));
+    if (params.tag) searchParams.set('tag', params.tag);
     if (params.sort) searchParams.set('sort', params.sort);
     if (params.limit) searchParams.set('limit', String(params.limit));
     if (params.cursor) searchParams.set('cursor', params.cursor);
@@ -951,6 +972,11 @@ export const api = {
   /** Get only entry dates (for calendar highlighting) */
   getEntryDates: async (): Promise<EntryDatesResponse> => {
     return request('/entries/dates');
+  },
+
+  /** List the current user's tags with usage counts */
+  getTags: async (): Promise<ListTagsResponse> => {
+    return request('/entries/tags');
   },
 
   /** List public entries from all users */

@@ -2,20 +2,33 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Upload, Loader2 } from "lucide-react";
+import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Upload, Loader2, Tag as TagIcon } from "lucide-react";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { api, ApiEntrySummary } from "@/lib/api";
+import { api, ApiEntrySummary, TagCount } from "@/lib/api";
 import { formatDate } from "@/lib/formatDate";
 import { exportAllEntriesAsZip, downloadBlob } from "@/lib/exportArchive";
 import type { ExportProgress } from "@/lib/exportArchive";
 import { BulkImportModal } from "@/components/diary/BulkImportModal";
+import { searchDiary, syncSearchIndex } from "@/lib/searchIndex";
+import type { SearchHit } from "@/lib/searchText";
 
 const PAGE_SIZE = 30;
 
 type FilterMode = "all" | "starred";
 type SortMode = "date_desc" | "date_asc";
+type IndexStatus = "idle" | "building" | "ready" | "error" | "locked";
+
+interface DisplayItem {
+    entry_id: string;
+    title: string;
+    starred: boolean;
+    occurred_on: string;
+    word_count?: number;
+    tags?: string[];
+    snippet?: string;
+}
 
 export default function DiaryListPage() {
     const { t } = useTranslation();
@@ -34,6 +47,17 @@ export default function DiaryListPage() {
     const [exportStatus, setExportStatus] = useState<"idle" | "progress" | "success" | "error">("idle");
     const [exportError, setExportError] = useState<string | null>(null);
     const [importOpen, setImportOpen] = useState(false);
+
+    // Tags + local full-text search
+    const [tagFilter, setTagFilter] = useState<string | null>(null);
+    const [availableTags, setAvailableTags] = useState<TagCount[]>([]);
+    const [indexStatus, setIndexStatus] = useState<IndexStatus>("idle");
+    const [indexProgress, setIndexProgress] = useState({ current: 0, total: 0 });
+    const [searchResults, setSearchResults] = useState<SearchHit[] | null>(null);
+    const [searching, setSearching] = useState(false);
+    const indexReadyRef = useRef(false);
+    const masterKey = state.stage === "authenticated" ? state.masterKey : null;
+    const userId = state.stage === "authenticated" ? state.userId : null;
 
     // Cursor-based pagination.
     // `cursor` and `hasMore` are state (not refs) because they are read
@@ -59,9 +83,12 @@ export default function DiaryListPage() {
                 sort: apiSort,
                 cursor: nextCursor ?? undefined,
             };
-            // Pass starred filter to API so cursor pagination works correctly
+            // Pass starred/tag filters to API so cursor pagination works correctly
             if (filter === "starred") {
                 params.starred = true;
+            }
+            if (tagFilter) {
+                params.tag = tagFilter;
             }
             const res = await api.getEntries(params);
             const newEntries = res.entries || [];
@@ -78,9 +105,9 @@ export default function DiaryListPage() {
             setLoading(false);
             setLoadingMore(false);
         }
-    }, [apiSort, filter]);
+    }, [apiSort, filter, tagFilter]);
 
-    // Initial load + reset when filter/sort changes
+    // Initial load + reset when filter/sort/tag changes
     useEffect(() => {
         if (state.stage !== "authenticated") return;
         // Reset pagination then fetch the first page. The resets live inside
@@ -91,10 +118,98 @@ export default function DiaryListPage() {
             setHasMore(true);
             await loadEntries(null);
         })();
-    }, [filter, sort, state.stage, loadEntries]);
+    }, [filter, sort, tagFilter, state.stage, loadEntries]);
 
-    // IntersectionObserver for infinite scroll
+    const loadTags = useCallback(async () => {
+        try {
+            const res = await api.getTags();
+            setAvailableTags(res.tags ?? []);
+        } catch {
+            // Tag suggestions are non-critical.
+        }
+    }, []);
+
     useEffect(() => {
+        if (state.stage !== "authenticated") return;
+        void (async () => {
+            await loadTags();
+        })();
+    }, [state.stage, loadTags]);
+
+    // Deep link: /diary?tag=Travel (used by tag chips on the detail page).
+    useEffect(() => {
+        void (async () => {
+            const fromUrl = new URLSearchParams(window.location.search).get("tag");
+            if (fromUrl) setTagFilter(fromUrl);
+        })();
+    }, []);
+
+    // Build/refresh the local full-text index once the master key is unlocked.
+    useEffect(() => {
+        if (state.stage !== "authenticated") return;
+
+        let cancelled = false;
+        void (async () => {
+            if (!masterKey || !userId) {
+                setIndexStatus("locked");
+                return;
+            }
+
+            setIndexStatus("building");
+            try {
+                await syncSearchIndex({
+                    masterKey,
+                    userId,
+                    onProgress: (progress) => {
+                        if (!cancelled) setIndexProgress(progress);
+                    },
+                });
+                if (cancelled) return;
+                indexReadyRef.current = true;
+                setIndexStatus("ready");
+            } catch (err) {
+                console.warn("Failed to build the local search index:", err);
+                if (!cancelled) setIndexStatus("error");
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [state.stage, masterKey, userId]);
+
+    // Debounced full-text search against the local index.
+    useEffect(() => {
+        const query = search.trim();
+        if (!query || !indexReadyRef.current || indexStatus !== "ready") {
+            return;
+        }
+
+        let cancelled = false;
+        const timer = setTimeout(() => {
+            setSearching(true);
+            searchDiary(query)
+                .then((hits) => {
+                    if (cancelled) return;
+                    setSearchResults(hits);
+                    setSearching(false);
+                })
+                .catch(() => {
+                    if (cancelled) return;
+                    setSearchResults([]);
+                    setSearching(false);
+                });
+        }, 200);
+
+        return () => {
+            cancelled = true;
+            clearTimeout(timer);
+        };
+    }, [search, indexStatus]);
+
+    // IntersectionObserver for infinite scroll (disabled while searching)
+    useEffect(() => {
+        if (search.trim()) return;
         if (loading || loadingMore || !hasMore) return;
         const sentinel = sentinelRef.current;
         if (!sentinel) return;
@@ -109,21 +224,90 @@ export default function DiaryListPage() {
         );
         observer.observe(sentinel);
         return () => observer.disconnect();
-    }, [loading, loadingMore, hasMore, cursor, loadEntries]);
+    }, [loading, loadingMore, hasMore, cursor, loadEntries, search]);
 
-    const filtered = useMemo(() => {
-        // Show ALL loaded entries when no search; apply filter + search client-side
-        let result = [...entries];
-        if (filter === "starred") {
-            result = result.filter((e) => e.starred);
+    const isSearchActive = search.trim().length > 0;
+
+    // Entries loaded so far, filtered by the server-backed tag/starred filters.
+    const visibleEntries = useMemo(() => {
+        return entries.filter((entry) => {
+            if (filter === "starred" && !entry.starred) return false;
+            if (
+                tagFilter &&
+                !(entry.tags ?? []).some(
+                    (tag) => tag.toLowerCase() === tagFilter.toLowerCase(),
+                )
+            ) {
+                return false;
+            }
+            return true;
+        });
+    }, [entries, filter, tagFilter]);
+
+    // Before the index is ready, fall back to title matches on loaded entries.
+    const titleFallback = useMemo(() => {
+        const query = search.trim().toLowerCase();
+        if (!query) return [];
+        return entries.filter((entry) =>
+            entry.title.toLowerCase().includes(query),
+        );
+    }, [entries, search]);
+
+    const displayItems = useMemo<DisplayItem[]>(() => {
+        const matchesFilters = (item: DisplayItem) => {
+            if (filter === "starred" && !item.starred) return false;
+            if (
+                tagFilter &&
+                !(item.tags ?? []).some(
+                    (tag) => tag.toLowerCase() === tagFilter.toLowerCase(),
+                )
+            ) {
+                return false;
+            }
+            return true;
+        };
+
+        if (!isSearchActive) {
+            return visibleEntries.map((entry) => ({
+                entry_id: entry.entry_id,
+                title: entry.title,
+                starred: entry.starred,
+                occurred_on: entry.occurred_on,
+                word_count: entry.word_count,
+                tags: entry.tags,
+            }));
         }
-        if (search.trim()) {
-            const q = search.toLowerCase();
-            result = result.filter((e) => e.title.toLowerCase().includes(q));
-        }
-        // No client-side sort needed — API already returns sorted
-        return result;
-    }, [entries, filter, search]);
+
+        const source: DisplayItem[] =
+            indexStatus === "ready" && searchResults !== null
+                ? searchResults.map((hit) => ({
+                      entry_id: hit.entryId,
+                      title: hit.title,
+                      starred: hit.starred ?? false,
+                      occurred_on: hit.occurredOn,
+                      word_count: hit.wordCount,
+                      tags: hit.tags,
+                      snippet: hit.snippet,
+                  }))
+                : titleFallback.map((entry) => ({
+                      entry_id: entry.entry_id,
+                      title: entry.title,
+                      starred: entry.starred,
+                      occurred_on: entry.occurred_on,
+                      word_count: entry.word_count,
+                      tags: entry.tags,
+                  }));
+
+        return source.filter(matchesFilters);
+    }, [
+        isSearchActive,
+        indexStatus,
+        searchResults,
+        titleFallback,
+        visibleEntries,
+        filter,
+        tagFilter,
+    ]);
 
     const handleExportAll = useCallback(async () => {
         setExporting(true);
@@ -198,6 +382,22 @@ export default function DiaryListPage() {
                             aria-label={t("diary.search")}
                         />
                     </div>
+                    {(isSearchActive || indexStatus === "building") && (
+                        <p className="text-xs text-zinc-500 dark:text-zinc-400" role="status">
+                            {indexStatus === "locked"
+                                ? t("diary.search.content_locked")
+                                : indexStatus === "building"
+                                    ? t("diary.search.indexing", {
+                                          current: indexProgress.current,
+                                          total: indexProgress.total,
+                                      })
+                                    : indexStatus === "error"
+                                        ? t("diary.search.index_error")
+                                        : searching
+                                            ? t("diary.search.searching")
+                                            : t("diary.search.results", { count: displayItems.length })}
+                        </p>
+                    )}
                     {/* Actions row: filter + sort + actions */}
                     <div className="flex flex-col items-stretch gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                         {/* Filter group */}
@@ -258,6 +458,44 @@ export default function DiaryListPage() {
                             </Button>
                         </div>
                     </div>
+                    {/* Tag filter chips */}
+                    {availableTags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 text-xs font-medium uppercase tracking-wide text-zinc-400 dark:text-zinc-500">
+                                <TagIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                                {t("diary.tags.label")}
+                            </span>
+                            <button
+                                type="button"
+                                onClick={() => setTagFilter(null)}
+                                className={`rounded-full px-3 py-1 text-sm transition-colors ${
+                                    tagFilter === null
+                                        ? "bg-purple-600 text-white"
+                                        : "bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-700"
+                                }`}
+                            >
+                                {t("diary.tags.filter_all")}
+                            </button>
+                            {availableTags.map((tag) => {
+                                const active = tagFilter?.toLowerCase() === tag.name.toLowerCase();
+                                return (
+                                    <button
+                                        key={tag.name}
+                                        type="button"
+                                        onClick={() => setTagFilter(active ? null : tag.name)}
+                                        className={`rounded-full px-3 py-1 text-sm transition-colors ${
+                                            active
+                                                ? "bg-purple-600 text-white"
+                                                : "bg-purple-100 text-purple-700 hover:bg-purple-200 dark:bg-purple-900/40 dark:text-purple-300 dark:hover:bg-purple-800"
+                                        }`}
+                                    >
+                                        #{tag.name}
+                                        <span className="ml-1.5 text-xs opacity-70">{tag.count}</span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                    )}
                 </div>
 
                 {/* Export Progress Modal */}
@@ -336,18 +574,24 @@ export default function DiaryListPage() {
                             {t("error.retry")}
                         </Button>
                     </div>
-                ) : filtered.length === 0 && !loadingMore ? (
+                ) : displayItems.length === 0 &&
+                  !loadingMore &&
+                  !(isSearchActive && (searching || indexStatus === "building")) ? (
                     <div className="text-center py-16">
                         <BookOpen className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
-                        <p className="text-zinc-500 dark:text-zinc-400 text-lg mb-4">{t("diary.empty")}</p>
-                        <Button variant="primary" onClick={() => router.push("/diary/new")} leftIcon={<Plus className="h-4 w-4" />}>
-                            {t("diary.new")}
-                        </Button>
+                        <p className="text-zinc-500 dark:text-zinc-400 text-lg mb-4">
+                            {isSearchActive ? t("diary.search.no_results") : t("diary.empty")}
+                        </p>
+                        {!isSearchActive && (
+                            <Button variant="primary" onClick={() => router.push("/diary/new")} leftIcon={<Plus className="h-4 w-4" />}>
+                                {t("diary.new")}
+                            </Button>
+                        )}
                     </div>
                 ) : (
                     <>
                         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                            {filtered.map((entry) => (
+                            {displayItems.map((entry) => (
                                 <button
                                     key={entry.entry_id}
                                     onClick={() => router.push(`/diary/${entry.entry_id}`)}
@@ -360,8 +604,22 @@ export default function DiaryListPage() {
                                         </h3>
                                         {entry.starred && <Star className="h-4 w-4 text-yellow-500 fill-current flex-shrink-0" />}
                                     </div>
+                                    {entry.tags && entry.tags.length > 0 && (
+                                        <div className="flex flex-wrap gap-1.5 mb-2">
+                                            {entry.tags.map((tag) => (
+                                                <span key={tag} className="rounded-full bg-purple-100 dark:bg-purple-900/40 px-2 py-0.5 text-xs text-purple-700 dark:text-purple-300">
+                                                    #{tag}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    )}
+                                    {entry.snippet && (
+                                        <p className="text-sm text-zinc-600 dark:text-zinc-400 line-clamp-3 mb-2">
+                                            {entry.snippet}
+                                        </p>
+                                    )}
                                     <p className="text-sm text-zinc-500 dark:text-zinc-400">
-                                        {formatDate(entry.occurred_on || entry.created_at)}
+                                        {formatDate(entry.occurred_on)}
                                     </p>
                                     <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-1">
                                         {entry.word_count ?? 0} words
@@ -370,8 +628,8 @@ export default function DiaryListPage() {
                             ))}
                         </div>
 
-                        {/* Sentinel for infinite scroll */}
-                        <div ref={sentinelRef} className="h-10" />
+                        {/* Sentinel for infinite scroll (not used while searching) */}
+                        {!isSearchActive && <div ref={sentinelRef} className="h-10" />}
 
                         {/* Loading more indicator */}
                         {loadingMore && (
@@ -381,7 +639,7 @@ export default function DiaryListPage() {
                         )}
 
                         {/* End of list */}
-                        {!hasMore && entries.length > 0 && !loadingMore && (
+                        {!isSearchActive && !hasMore && entries.length > 0 && !loadingMore && (
                             <p className="text-center text-sm text-zinc-400 dark:text-zinc-500 py-8">
                                 All entries loaded
                             </p>
@@ -392,7 +650,7 @@ export default function DiaryListPage() {
 
             <BulkImportModal
                 open={importOpen}
-                onClose={() => { setImportOpen(false); loadEntries(null); }}
+                onClose={() => { setImportOpen(false); loadEntries(null); void loadTags(); }}
                 masterKey={state.stage === "authenticated" ? state.masterKey : null}
             />
         </div>

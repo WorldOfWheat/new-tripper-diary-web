@@ -110,6 +110,13 @@ async function clearSession() {
         secureStorage.removeItem(IDB_MASTER_KEY),
         secureStorage.removeItem(IDB_MASTER_KEY_EXPIRY),
     ]);
+    // Decrypted entry text in the local search index must not outlive the session.
+    try {
+        const { clearSearchIndex } = await import("@/lib/searchIndex");
+        await clearSearchIndex();
+    } catch {
+        // Best-effort cleanup.
+    }
 }
 
 /**

@@ -169,6 +169,25 @@ differ — this is the defence against a malicious server swapping keys.
 - Every envelope carries `alg`, `nonce_b64`, optional `aad_b64`, and `version`;
   decryption rejects unsupported algorithms and failed authentication.
 
+## Tags and local full-text search
+
+- `title` and `tags` are **plaintext metadata** stored in PostgreSQL, alongside
+  dates, word counts, and visibility. Tags are NFKC-normalized, casefolded for
+  comparison, de-duplicated, and scoped per user. The server can therefore
+  filter and aggregate them; the trade-off is that tag names are visible to the
+  operator just like titles.
+- Entry bodies remain encrypted, so full-text search runs in the browser.
+  `searchIndex.ts` incrementally fetches the user's entries, decrypts their text
+  (Master Key or the local fallback key), and caches it in the
+  `tripper_diary_search` IndexedDB database. `searchText.ts` performs the
+  scoring and snippet generation locally; nothing is uploaded.
+- The index is keyed by `entry_id` and refreshed when `updated_at`, the title,
+  or the tags change. Tag-only PATCH requests explicitly bump `updated_at` so
+  the client notices.
+- The index is plaintext at rest on the device. It is cleared on logout, 401,
+  and user switch, but not merely by closing the tab. This is part of the local
+  threat surface documented in `SECURITY.md`.
+
 ## Sharing entries with friends
 
 `encryptEntryKeyForFriend(sharedSecret, entryKey)` wraps the entry key with the

@@ -20,8 +20,14 @@ versioning.
 - Pending handshakes are now recoverable across devices. The initiator's
   ephemeral private key is wrapped with the Master Key before being stored
   locally and uploaded; outgoing requests are listed from the server and
-  completed with the wrapped key. Master-key re-key re-wraps both the server
-  copy and the local cache, and the key is deleted once the handshake finishes.
+  completed with the wrapped key. Legacy local-only rows are wrapped and
+  uploaded on load (or via `PUT` when they need to be migrated). Master-key
+  re-key re-wraps both the server copy and the local cache, and the key is
+  deleted once the handshake finishes.
+- `storeSharedSecret()` now uploads the wrapped shared secret before writing the
+  local cache. A failed upload aborts the accept/completion flow instead of
+  leaving the secret only in the browser; existing local-only secrets are
+  retried on load.
 
 ### Security
 

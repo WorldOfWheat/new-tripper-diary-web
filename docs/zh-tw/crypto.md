@@ -157,8 +157,13 @@ shared secret 加密的 greeting，發起方解密成功才代表雙方推導出
 發起方的臨時私鑰 `EK_A` 會先以 Master Key 包裝才寫入本機，同一份包裝信封也會
 隨 `POST /friends/requests` 上傳。伺服器在 `pending_handshake_keys` 保留 30 天，
 新裝置可透過 `GET /friends/requests/outgoing` 找到未完成的邀請、取得包裝金鑰、
-用 Master Key 解開後完成交握。完成交握、對方拒絕、移除朋友或 TTL 到期時會刪除；
-伺服器從未取得明文 `EK_A`。
+用 Master Key 解開後完成交握。在此功能之前建立的本機 pending 交握，會用
+`PUT /friends/requests/{id}/ephemeral-key` 補上包裝金鑰，成功後才移除本機明文。
+完成交握、對方拒絕、移除朋友或 TTL 到期時會刪除；伺服器從未取得明文 `EK_A`。
+
+推導出的 shared secret 也遵循同一原則：`storeSharedSecret()` 會先上傳 Master Key
+包裝版，成功後才寫入本機 cache。若上傳失敗，不會建立本機副本，也不會把交握標記為
+完成，避免 shared secret 只存在單一瀏覽器。
 
 ## 安全碼
 

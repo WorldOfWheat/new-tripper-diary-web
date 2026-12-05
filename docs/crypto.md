@@ -175,9 +175,17 @@ The initiator's ephemeral private key (`EK_A`) is wrapped with the Master Key
 before it is stored locally, and the same wrapped envelope is uploaded with
 `POST /friends/requests`. A `pending_handshake_keys` row keeps it for 30 days so
 a new device can call `GET /friends/requests/outgoing`, fetch the wrapped key,
-unwrap it with the Master Key, and finish the handshake. The key is deleted when
-the handshake completes, the request is rejected, the friendship is removed, or
-the TTL expires. The server never receives the plaintext `EK_A`.
+unwrap it with the Master Key, and finish the handshake. Handshakes started
+before this feature existed upload their wrapped key later with
+`PUT /friends/requests/{id}/ephemeral-key`; the plaintext local row is removed
+after a successful upload. The key is deleted when the handshake completes, the
+request is rejected, the friendship is removed, or the TTL expires. The server
+never receives the plaintext `EK_A`.
+
+The derived shared secret follows the same rule: `storeSharedSecret()` uploads
+the Master-Key-wrapped copy **before** writing the local cache. If the upload
+fails, the local copy is not created and the handshake is not marked complete.
+This prevents a shared secret from existing only in one browser.
 
 ## Safety code
 

@@ -81,10 +81,25 @@ function FriendsContent() {
             storeSharedSecret,
             storePendingHandshake,
             resolvePendingHandshakeKey,
+            wrapPendingHandshakeKey,
+            syncSharedSecretsToServer,
         } = await import("@/lib/crypto/friends");
         const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
         const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
-        const { toBase64 } = await import("@/lib/crypto/utils");
+        const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
+
+        // Shared secrets created before upload retries existed must not remain
+        // local-only. Upload any missing wrapped copies before continuing.
+        try {
+            const synced = await syncSharedSecretsToServer(masterKey);
+            if (synced.failed > 0) {
+                console.warn(
+                    `${synced.failed} shared secret(s) could not be uploaded`,
+                );
+            }
+        } catch (err) {
+            console.warn("Failed to sync shared secrets to the server", err);
+        }
 
         const pendingList = await listPendingHandshakes();
         let outgoingRequests: FriendRequestOutgoingItem[] = [];
@@ -105,6 +120,57 @@ function FriendsContent() {
             myIdentity.private_keys_wrapped_by_master,
         );
         const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+        const outgoingById = new Map(
+            outgoingRequests.map((req) => [req.friend_request_id, req]),
+        );
+
+        // Never leave a handshake key only in this browser. Legacy pending rows
+        // stored the plaintext EK_A; wrap it and upload it now. Rows that already
+        // have a wrapped key but no server copy are retried here too.
+        if (outgoingAvailable) {
+            for (const pending of pendingList) {
+                const outgoing = outgoingById.get(pending.friendRequestId);
+                if (!outgoing) continue; // pruned below
+
+                if (pending.ephemeralPrivateKeyB64) {
+                    try {
+                        const wrapped = await wrapPendingHandshakeKey(
+                            masterKey,
+                            fromBase64(pending.ephemeralPrivateKeyB64),
+                        );
+                        await api.putPendingEphemeralKey(
+                            pending.friendRequestId,
+                            wrapped,
+                        );
+                        pending.wrappedEphemeralPrivateKey = wrapped;
+                        delete pending.ephemeralPrivateKeyB64;
+                        await storePendingHandshake(pending);
+                    } catch (err) {
+                        console.warn(
+                            "Failed to encrypt/upload legacy pending handshake",
+                            pending.friendRequestId,
+                            err,
+                        );
+                    }
+                } else if (
+                    pending.wrappedEphemeralPrivateKey &&
+                    !outgoing.has_wrapped_ephemeral_key
+                ) {
+                    try {
+                        await api.putPendingEphemeralKey(
+                            pending.friendRequestId,
+                            pending.wrappedEphemeralPrivateKey,
+                        );
+                    } catch (err) {
+                        console.warn(
+                            "Failed to upload wrapped pending handshake",
+                            pending.friendRequestId,
+                            err,
+                        );
+                    }
+                }
+            }
+        }
 
         // Restore outgoing handshakes that were started on another device (or
         // before IndexedDB was cleared) from the wrapped key on the server.
@@ -226,19 +292,18 @@ function FriendsContent() {
                     sharedSecret,
                     masterKey,
                 );
-                if (uploaded) {
-                    await removePendingHandshake(pending.friendRequestId);
-                    await api
-                        .deletePendingEphemeralKey(pending.friendRequestId)
-                        .catch(() => {});
-                } else {
-                    // Keep the wrapped EK so a later load can retry uploading
-                    // the shared secret before deleting the server copy.
-                    console.warn(
-                        "Keeping pending handshake because the shared secret upload failed",
-                        pending.friendRequestId,
-                    );
+                if (!uploaded) {
+                    // Keep the wrapped EK so a later load can retry. Do not
+                    // show the handshake as complete while the secret exists
+                    // only in memory.
+                    setError(t("friends.secret_upload_failed"));
+                    continue;
                 }
+
+                await removePendingHandshake(pending.friendRequestId);
+                await api
+                    .deletePendingEphemeralKey(pending.friendRequestId)
+                    .catch(() => {});
 
                 const words = await computeVerificationWords(
                     pending.initiatorSigningPublicKeyB64,
@@ -267,7 +332,7 @@ function FriendsContent() {
                 }
             }
         }
-    }, [state]);
+    }, [state, t]);
 
     const loadData = useCallback(async () => {
         setLoading(true);
@@ -452,8 +517,16 @@ function FriendsContent() {
                 }
             }
 
-            // Store shared secret locally AND upload wrapped copy to server
-            await storeSharedSecret(fromUserId, result.sharedSecret, masterKey);
+            // Upload the wrapped shared secret before continuing. If this
+            // fails, abort instead of leaving a local-only shared secret.
+            const uploaded = await storeSharedSecret(
+                fromUserId,
+                result.sharedSecret,
+                masterKey,
+            );
+            if (!uploaded) {
+                throw new Error(t("friends.secret_upload_failed"));
+            }
 
             const words = await computeVerificationWords(
                 mySigningPkB64,
@@ -487,7 +560,7 @@ function FriendsContent() {
         } finally {
             setAcceptingId(null);
         }
-    }, [state, ownerUserId]);
+    }, [state, ownerUserId, t]);
 
     // ── Send Friend Request (initiator step 1) ─────────────────────────
 

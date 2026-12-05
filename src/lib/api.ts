@@ -996,6 +996,17 @@ export const api = {
     return request(`/friends/requests/${friendRequestId}/ephemeral-key`);
   },
 
+  /** Upload or replace the wrapped pending-handshake private key */
+  putPendingEphemeralKey: async (
+    friendRequestId: string,
+    wrapped_ephemeral_private_key: CipherEnvelope,
+  ): Promise<StatusOk> => {
+    return request(`/friends/requests/${friendRequestId}/ephemeral-key`, {
+      method: 'PUT',
+      body: JSON.stringify({ wrapped_ephemeral_private_key }),
+    });
+  },
+
   /** Delete the wrapped pending-handshake private key */
   deletePendingEphemeralKey: async (friendRequestId: string): Promise<StatusOk> => {
     return request(`/friends/requests/${friendRequestId}/ephemeral-key`, {

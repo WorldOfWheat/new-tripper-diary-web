@@ -158,24 +158,30 @@ export async function storeSharedSecret(
   sharedSecret: Uint8Array,
   masterKey?: Uint8Array,
 ): Promise<boolean> {
-  const map = await getSecretsMap();
-  map[userId] = {
-    userId,
-    sharedSecretB64: toBase64(sharedSecret),
-    createdAt: Date.now(),
-  };
-  await secureStorage.setItem(SHARED_SECRETS_KEY, JSON.stringify(map));
+  // Upload first. A handshake-derived secret must never exist only in this
+  // browser, so a failed upload must not leave a local-only copy behind.
+  if (!masterKey) return false;
 
-  if (masterKey) {
-    try {
-      const wrapped = await encryptPrivateKey(masterKey, sharedSecret);
-      await api.putFriendSecret(userId, wrapped);
-      return true;
-    } catch {
-      // Best-effort: secret is still saved locally.
-    }
+  try {
+    const wrapped = await encryptPrivateKey(masterKey, sharedSecret);
+    await api.putFriendSecret(userId, wrapped);
+  } catch {
+    return false;
   }
-  return false;
+
+  try {
+    const map = await getSecretsMap();
+    map[userId] = {
+      userId,
+      sharedSecretB64: toBase64(sharedSecret),
+      createdAt: Date.now(),
+    };
+    await secureStorage.setItem(SHARED_SECRETS_KEY, JSON.stringify(map));
+  } catch {
+    // The encrypted server copy already exists; the local cache is optional.
+  }
+
+  return true;
 }
 
 /**
@@ -267,6 +273,83 @@ export async function resolvePendingHandshakeKey(
     return fromBase64(pending.ephemeralPrivateKeyB64);
   }
   return null;
+}
+
+/**
+ * Upload any shared secret that currently exists only in this browser.
+ * Returns counts so callers can decide whether it is safe to continue with a
+ * re-key or to defer until the network is available.
+ */
+export async function syncSharedSecretsToServer(
+  masterKey: Uint8Array,
+): Promise<{ uploaded: number; failed: number }> {
+  const map = await getSecretsMap();
+  const ids = Object.keys(map);
+  if (ids.length === 0) return { uploaded: 0, failed: 0 };
+
+  const server = await api.getFriendSecrets();
+  const serverIds = new Set(server.secrets.map((s) => s.friend_user_id));
+  let uploaded = 0;
+  let failed = 0;
+
+  for (const id of ids) {
+    if (serverIds.has(id)) continue;
+    try {
+      const wrapped = await encryptPrivateKey(
+        masterKey,
+        fromBase64(map[id].sharedSecretB64),
+      );
+      await api.putFriendSecret(id, wrapped);
+      uploaded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return { uploaded, failed };
+}
+
+/**
+ * Upload local pending-handshake keys (including legacy plaintext rows) so a
+ * handshake never exists only in this browser. Rows that succeed are converted
+ * to the wrapped format; the failure count is returned for the caller.
+ */
+export async function uploadLocalPendingHandshakes(
+  masterKey: Uint8Array,
+): Promise<{ uploaded: number; failed: number }> {
+  const map = await getPendingMap();
+  let uploaded = 0;
+  let failed = 0;
+  let changed = false;
+
+  for (const pending of Object.values(map)) {
+    try {
+      let wrapped = pending.wrappedEphemeralPrivateKey;
+      if (!wrapped && pending.ephemeralPrivateKeyB64) {
+        wrapped = await wrapPendingHandshakeKey(
+          masterKey,
+          fromBase64(pending.ephemeralPrivateKeyB64),
+        );
+      }
+      if (!wrapped) continue;
+
+      await api.putPendingEphemeralKey(pending.friendRequestId, wrapped);
+      if (!pending.wrappedEphemeralPrivateKey) {
+        pending.wrappedEphemeralPrivateKey = wrapped;
+        delete pending.ephemeralPrivateKeyB64;
+        changed = true;
+      }
+      uploaded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  if (changed) {
+    await secureStorage.setItem(PENDING_HANDSHAKES_KEY, JSON.stringify(map));
+  }
+
+  return { uploaded, failed };
 }
 
 /**

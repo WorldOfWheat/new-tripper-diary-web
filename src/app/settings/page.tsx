@@ -64,6 +64,8 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 rewrapLocalPendingHandshakes,
                 unwrapPendingHandshakeKey,
                 wrapPendingHandshakeKey,
+                syncSharedSecretsToServer,
+                uploadLocalPendingHandshakes,
             } = await import("@/lib/crypto/friends");
 
             const identity = await api.getCryptoIdentity();
@@ -81,6 +83,30 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 // Reconstruct the legacy derived identity so the public keys stay identical.
                 const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
                 newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
+            }
+
+            // Flush any secret that currently exists only in this browser
+            // before re-wrapping everything. Failures are retried on the next
+            // friends/settings load; they must not silently remain local-only.
+            try {
+                const sharedSync = await syncSharedSecretsToServer(masterKey);
+                if (sharedSync.failed > 0) {
+                    console.warn(
+                        `${sharedSync.failed} shared secret(s) are still local-only`,
+                    );
+                }
+            } catch (err) {
+                console.warn("Failed to sync shared secrets before re-key", err);
+            }
+            try {
+                const pendingSync = await uploadLocalPendingHandshakes(masterKey);
+                if (pendingSync.failed > 0) {
+                    console.warn(
+                        `${pendingSync.failed} pending handshake key(s) are still local-only`,
+                    );
+                }
+            } catch (err) {
+                console.warn("Failed to sync pending handshakes before re-key", err);
             }
 
             // Fetch all entries (with cursor pagination), friend secrets, and

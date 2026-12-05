@@ -6,6 +6,18 @@ versioning.
 
 ## [Unreleased]
 
+### Changed
+
+- **Removed prekeys.** Friend handshakes now use the interactive `handshake-v3`
+  triple-DH: the initiator sends an ephemeral key, the responder replies with its
+  own ephemeral key, and both derive the shared secret from `DH(IK_A, EK_B)`,
+  `DH(EK_A, IK_B)`, and `DH(EK_A, EK_B)`. Prekey generation, signing, upload,
+  claim, private-key storage, and refill code paths (and their tests) are gone.
+- The initiator can no longer show the six-word safety code before sending a
+  request; it is shown after the responder accepts and the reply is received.
+- `handshake-v1` / `handshake-v2` support was removed. Previously stored shared
+  secrets keep working; pending requests must be re-sent.
+
 ### Security
 
 - The sender now verifies the Ed25519 signature on every claimed prekey before

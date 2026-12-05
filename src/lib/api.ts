@@ -268,61 +268,13 @@ export interface CryptoIdentityResponse {
   device_label: string;
 }
 
-// Prekeys
-export interface Prekey {
-  prekey_id: number;
-  public_key_b64: string;
-  signature_b64: string;
-}
-
-export interface UploadPrekeysRequest {
-  identity_version: number;
-  prekeys: Prekey[];
-}
-
-export interface UploadPrekeysResponse {
-  accepted: number;
-}
-
-export interface PrekeyStatusResponse {
-  remaining_one_time_prekeys: number;
-  last_uploaded_at?: string | null;
-}
-
-export interface ClaimPrekeyRequest {
-  user_id: string;
-}
-
-export interface ClaimPrekeyResponse {
+// User identity (public keys only; no prekeys)
+export interface UserIdentityResponse {
   user_id: string;
   identity_version: number;
   signing_public_key_b64: string;
   key_agreement_public_key_b64: string;
-  one_time_prekey: Prekey;
-  /** Present on the identity endpoint; absent on the claim endpoint. */
-  display_name?: string;
-}
-
-/** A single prekey private key, wrapped by the owner's Master Key. */
-export interface WrappedPrekeyPrivateKey {
-  prekey_id: number;
-  ciphertext_b64: string;
-  alg: string;
-  nonce_b64: string;
-  version: number;
-}
-
-export interface UploadPrekeyPrivateKeysRequest {
-  prekeys: WrappedPrekeyPrivateKey[];
-}
-
-export interface UploadPrekeyPrivateKeysResponse {
-  accepted: number;
-  skipped: number;
-}
-
-export interface ListPrekeyPrivateKeysResponse {
-  prekeys: WrappedPrekeyPrivateKey[];
+  display_name?: string | null;
 }
 
 // Entries
@@ -476,32 +428,17 @@ export interface PresignDownloadResponse {
 
 // Friends
 export interface FriendHandshakeMessage {
-  type: 'handshake-v1' | 'handshake-v2';
+  type: 'handshake-v3';
   sender_identity_version: number;
-  /**
-   * The recipient's signed-prekey slot. In `handshake-v1` this single prekey is
-   * used for both the signed-prekey and one-time-prekey DH slots. Absent for
-   * legacy handshakes that used the identity key directly.
-   */
-  recipient_prekey_id?: number | null;
-  /**
-   * Optional one-time prekey used for the fourth DH in `handshake-v2`. Absent
-   * when the recipient had no one-time prekeys available (3-DH variant).
-   */
-  recipient_one_time_prekey_id?: number | null;
+  /** The sender's ephemeral X25519 public key for this handshake step. */
   sender_ephemeral_public_key_b64: string;
-  payload_cipher: CipherEnvelope;
+  /** Present on the responder's reply; absent on the initial request. */
+  payload_cipher?: CipherEnvelope | null;
   signature_b64: string;
-}
-
-export interface UsingPrekey {
-  prekey_id: number;
-  recipient_identity_version: number;
 }
 
 export interface CreateFriendRequestRequest {
   to_user_id: string;
-  using_prekey: UsingPrekey;
   handshake_message: FriendHandshakeMessage;
 }
 
@@ -857,13 +794,6 @@ export const api = {
       nonce_b64: string;
       version: number;
     }[];
-    prekey_private_keys?: {
-      prekey_id: number;
-      ciphertext_b64: string;
-      alg: string;
-      nonce_b64: string;
-      version: number;
-    }[];
   }): Promise<StatusOk> => {
     return request('/me/re-key', {
       method: 'POST',
@@ -871,60 +801,14 @@ export const api = {
     });
   },
 
-  // ── Prekeys ─────────────────────────────────────────────────────────────
+    // ── User identity ───────────────────────────────────────────────────────
 
-  /** Upload a batch of prekeys */
-  uploadPrekeys: async (payload: UploadPrekeysRequest): Promise<UploadPrekeysResponse> => {
-    return request('/me/prekeys', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
+    /** Get another user's public crypto identity (signing + agreement keys). */
+    getUserIdentity: async (userId: string): Promise<UserIdentityResponse> => {
+        return request(`/identity/${userId}`);
+    },
 
-  /** Get current prekey pool status */
-  getPrekeyStatus: async (): Promise<PrekeyStatusResponse> => {
-    return request('/me/prekeys/status');
-  },
-
-  /** Claim a one-time prekey for a user */
-  claimPrekey: async (userId: string): Promise<ClaimPrekeyResponse> => {
-    return request('/prekeys/claim', {
-      method: 'POST',
-      body: JSON.stringify({ user_id: userId } satisfies ClaimPrekeyRequest),
-    });
-  },
-
-  /** Get a user's crypto identity without claiming a prekey */
-  getUserIdentity: async (userId: string): Promise<ClaimPrekeyResponse> => {
-    return request(`/prekeys/identity/${userId}`);
-  },
-
-  /**
-   * Append wrapped prekey private keys.
-   *
-   * APPEND-ONLY: re-uploading an existing prekey_id is a no-op, so this is safe
-   * to call concurrently from multiple devices without clobbering each other.
-   */
-  uploadPrekeyPrivateKeys: async (
-    payload: UploadPrekeyPrivateKeysRequest,
-  ): Promise<UploadPrekeyPrivateKeysResponse> => {
-    return request('/me/prekey-private-keys', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-
-  /** Fetch ONE wrapped prekey private key by id (owner only). */
-  getPrekeyPrivateKey: async (prekeyId: number): Promise<WrappedPrekeyPrivateKey> => {
-    return request(`/me/prekey-private-keys/${prekeyId}`);
-  },
-
-  /** List ALL wrapped prekey private keys owned by the caller (owner only). */
-  listPrekeyPrivateKeys: async (): Promise<ListPrekeyPrivateKeysResponse> => {
-    return request('/me/prekey-private-keys');
-  },
-
-  // ── Entries ─────────────────────────────────────────────────────────────
+    // ── Entries ─────────────────────────────────────────────────────────────
 
   /** List entries with optional filters */
   getEntries: async (params: ListEntriesParams = {}): Promise<ListEntriesResponse> => {

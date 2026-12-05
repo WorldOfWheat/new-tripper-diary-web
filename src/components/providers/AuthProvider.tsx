@@ -5,18 +5,12 @@ import { api, getApiUrl, type AuthenticationCredentialJSON, type OAuthProviderNa
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import {
-    decryptPrivateKey,
     generateIdentityKeys,
     unwrapIdentityPrivateKeys,
     wrapIdentityPrivateKeys,
 } from "@/lib/crypto/identity";
-import { fromBase64, toBase64 } from "@/lib/crypto/utils";
-import type { CipherEnvelope, Prekey } from "@/lib/crypto/types";
-import {
-    generatePrekeys,
-    signPrekeyPublic,
-    wrapPrekeyBatch,
-} from "@/lib/crypto/prekeys";
+import { toBase64 } from "@/lib/crypto/utils";
+import type { CipherEnvelope } from "@/lib/crypto/types";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                             */
@@ -36,7 +30,6 @@ export interface AuthContextValue {
     registerPasskey: () => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
     verifyMasterPassword: (password: string) => Promise<void>;
-    refillPrekeys: () => Promise<void>;
     logout: () => void;
 }
 
@@ -116,60 +109,6 @@ async function clearSession() {
         await clearSearchIndex();
     } catch {
         // Best-effort cleanup.
-    }
-}
-
-/**
- * Resolves the Ed25519 signing private key from the server-stored wrapped envelope.
- *
- * New format: a JSON bundle containing BOTH the Ed25519 signing key and the X25519
- * agreement key, wrapped by the Master Key.
- *
- * Legacy format: the raw Ed25519 signing private key (64 bytes) wrapped directly.
- * We keep supporting it so existing users can still sign prekeys before migrating.
- */
-async function resolveSigningPrivateKey(
-    masterKey: Uint8Array,
-    envelope: CipherEnvelope,
-): Promise<Uint8Array> {
-    try {
-        const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
-        return fromBase64(bundle.signing_private_key_b64);
-    } catch {
-        // Fall back to the legacy format (raw wrapped signing key)
-        return decryptPrivateKey(masterKey, envelope);
-    }
-}
-
-/**
- * Persists the PRIVATE halves of freshly generated prekeys via the APPEND-ONLY
- * endpoint.
- *
- * Each prekey private key is wrapped individually by the Master Key and stored as
- * its own row. Re-uploading an existing prekey_id is a no-op, so two devices
- * refilling concurrently can never clobber each other's keys (which was possible
- * when everything lived in the single, wholesale-overwritten identity bundle).
- *
- * Best-effort: a failure here degrades to the legacy single-DH handshake rather
- * than breaking prekey upload.
- */
-async function persistPrekeyPrivateKeys(
-    masterKey: Uint8Array,
-    prekeys: Prekey[],
-): Promise<void> {
-    try {
-        const wrapped = await wrapPrekeyBatch(masterKey, prekeys);
-        await api.uploadPrekeyPrivateKeys({
-            prekeys: wrapped.map((w) => ({
-                prekey_id: w.prekey_id,
-                ciphertext_b64: w.ciphertext_b64,
-                alg: w.alg,
-                nonce_b64: w.nonce_b64,
-                version: w.version,
-            })),
-        });
-    } catch (err) {
-        console.warn("Failed to persist prekey private keys:", err);
     }
 }
 
@@ -406,56 +345,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 verifier_b64,
             });
 
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
             // Generate a RANDOM, long-lived identity key pair.
             // It is generated exactly once and then protected (wrapped) by the Master Key.
             // Changing the Master Key later only re-wraps these same keys, so the
-            // identity public keys — and therefore all prekey signatures — stay valid.
+            // identity public keys stay stable.
             const identity = await generateIdentityKeys();
-            const signingPrivateKey = identity.signingKey.privateKey;
-            const signingPublicKey = identity.signingKey.publicKey;
-            const keyAgreementPublicKey = identity.keyAgreementKey.publicKey;
 
-            // Generate the initial batch of one-time prekeys.
-            // Their PRIVATE halves are persisted separately via the append-only
-            // endpoint (see persistPrekeyPrivateKeys below); without them the
-            // receiver could never complete the X3DH DH.
-            const prekeys = await generatePrekeys(1, 50);
-
-            // Wrap only the identity private keys (Ed25519 signing + X25519 agreement)
-            // with the Master Key. Prekey private keys live in their own rows.
+            // Wrap the identity private keys (Ed25519 signing + X25519 agreement)
+            // with the Master Key. There are no prekeys: handshakes are interactive.
             const wrappedIdentity = await wrapIdentityPrivateKeys(mk, identity);
-
-            const signingPubB64 = toBase64(signingPublicKey);
-            const agreementPubB64 = toBase64(keyAgreementPublicKey);
 
             await api.setCryptoIdentity({
                 identity_version: 1,
-                signing_public_key_b64: signingPubB64,
-                key_agreement_public_key_b64: agreementPubB64,
+                signing_public_key_b64: toBase64(identity.signingKey.publicKey),
+                key_agreement_public_key_b64: toBase64(identity.keyAgreementKey.publicKey),
                 private_keys_wrapped_by_master: wrappedIdentity,
                 device_label: navigator.userAgent?.slice(0, 128) || "web",
             });
-
-            const signedPrekeys = [];
-            for (const pk of prekeys) {
-                const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
-                signedPrekeys.push({
-                    prekey_id: pk.id,
-                    public_key_b64: sodium.to_base64(pk.publicKey, sodium.base64_variants.ORIGINAL),
-                    signature_b64: signature,
-                });
-            }
-
-            await api.uploadPrekeys({
-                identity_version: 1,
-                prekeys: signedPrekeys,
-            });
-
-            // Persist the PRIVATE halves of the initial prekeys (append-only).
-            await persistPrekeyPrivateKeys(mk, prekeys);
 
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
@@ -492,7 +398,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
 
             // Best-effort: upgrade legacy (derived) identities to the fixed-key bundle format.
-            // Runs before we hand control back so subsequent prekey signing uses the new format.
+            // Runs before we hand control back so subsequent handshakes use the new format.
             await migrateLegacyIdentityIfNeeded(mk);
 
             await persistMasterKey(mk);
@@ -512,82 +418,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             throw err;
         }
     }, []);
-
-    // Track the next batch start ID for prekey generation
-    const nextPrekeyBatchRef = useRef(1);
-
-    /** Refill prekeys if the pool is running low (auto-triggered on mount) */
-    const refillPrekeys = useCallback(async () => {
-        const current = stateRef.current;
-        if (current.stage !== "authenticated" || !current.masterKey) return;
-
-        try {
-            // Check remaining prekeys
-            const status = await api.getPrekeyStatus();
-            if (status.remaining_one_time_prekeys >= 10) return; // Still enough
-
-            // Need identity signing private key to sign new prekeys
-            const identity = await api.getCryptoIdentity();
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
-            const signingPrivateKey = await resolveSigningPrivateKey(
-                current.masterKey,
-                identity.private_keys_wrapped_by_master,
-            );
-
-            // Use batched prekey IDs to avoid collisions:
-            // Batch 1: IDs 1-50, Batch 2: IDs 51-100, Batch 3: IDs 101-150, etc.
-            const batchSize = 50;
-            const startId = nextPrekeyBatchRef.current;
-            const prekeys = await generatePrekeys(startId, batchSize);
-            const signedPrekeys = [];
-            for (const pk of prekeys) {
-                const signature = await signPrekeyPublic(signingPrivateKey, pk.publicKey);
-                signedPrekeys.push({
-                    prekey_id: pk.id,
-                    public_key_b64: toBase64(pk.publicKey),
-                    signature_b64: signature,
-                });
-            }
-
-            // Advance to next batch
-            nextPrekeyBatchRef.current = startId + batchSize;
-
-            await api.uploadPrekeys({
-                identity_version: identity.identity_version,
-                prekeys: signedPrekeys,
-            });
-
-            // Persist the PRIVATE halves of the new prekeys (append-only),
-            // otherwise the receiver cannot complete the X3DH DH for these prekeys.
-            await persistPrekeyPrivateKeys(current.masterKey, prekeys);
-
-            console.log(`Auto-refilled prekeys: uploaded ${signedPrekeys.length} new prekeys (batch starting at ${startId})`);
-        } catch (err) {
-            console.warn("Auto-refill prekeys failed:", err);
-        }
-    }, []);
-
-    /* ---------- Periodic prekey refill check (every 5 minutes) ---------- */
-    useEffect(() => {
-        const current = stateRef.current;
-        if (current.stage !== "authenticated" || !current.masterKey) return;
-
-        const interval = setInterval(() => {
-            refillPrekeys();
-        }, 5 * 60 * 1000); // 5 minutes
-
-        return () => clearInterval(interval);
-    }, [refillPrekeys]);
-
-    /* ---------- Auto prekey refill on mount ---------- */
-    useEffect(() => {
-        const current = stateRef.current;
-        if (current.stage === "authenticated" && current.masterKey) {
-            refillPrekeys();
-        }
-    }, [state.stage, refillPrekeys]);
 
     const logout = useCallback(async () => {
         // Clear session on client side; server will clear the httpOnly cookies via /auth/logout
@@ -748,8 +578,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const value = useMemo<AuthContextValue>(
-        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, refillPrekeys, logout }),
-        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, refillPrekeys, logout]
+        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout }),
+        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout]
     );
 
     return <AuthContext value={value}>{children}</AuthContext>;

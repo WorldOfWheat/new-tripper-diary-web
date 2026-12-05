@@ -23,14 +23,13 @@
     *   前端用 Master Key 對其進行簽章/計算，並送回後端驗證 (`POST /api/v1/me/master-key/verify`)。
     *   **注意：Master Key 絕對不能上傳給後端！**
 
-### 2.2 密碼學身分 (Crypto Identity) 與 Prekeys (Signal Protocol)
+### 2.2 密碼學身分 (Crypto Identity)
 1.  **生成 Identity Keys**：
     *   前端生成兩對金鑰：**Signing Key Pair** (如 Ed25519) 與 **Key Agreement Key Pair** (如 X25519)。
     *   私鑰必須使用 **Master Key** 進行對稱加密 (Aead) 後才能上傳。
     *   將公鑰與加密後的私鑰上傳至後端 (`PUT /api/v1/me/crypto-identity`)。
-2.  **生成 Prekeys**：
-    *   為了支援非同步的好友邀請，前端需預先生成多把一次性的 Key Agreement Key Pairs (Prekeys)。
-    *   將 Prekeys 的公鑰使用 Signing Key 簽名後，批量上傳給後端 (`POST /api/v1/me/prekeys`)。
+2.  **沒有 Prekeys**：
+    *   好友交握是互動式的兩趟流程，雙方各自提供一把臨時金鑰，不需要事先發布或領取 prekey。
 
 ### 2.3 日記加密與上傳 (Entries & S3 Objects)
 1.  **產生隨機的 Entry Key**：
@@ -48,12 +47,13 @@
     *   將所有加密封包與 Metadata 送給後端 (`POST /api/v1/entries`)。
 
 ### 2.4 好友邀請與日記分享
-1.  **發送好友邀請 (Diffie-Hellman Handshake)**：
-    *   A 取得 B 的 Identity Key 與一把 Prekey (`POST /api/v1/prekeys/claim`)。
-    *   A 生成 Ephemeral Key，與 B 的 Prekey 進行 Diffie-Hellman 金鑰交換，生成共享密鑰 (Shared Secret)。
-    *   A 用 Shared Secret 加密問候訊息，發送給 B (`POST /api/v1/friends/requests`)。
-2.  **接收與解密好友邀請**：
-    *   B 從後端取得邀請訊息，使用自己的 Prekey 私鑰與 A 的 Ephemeral Public Key 計算出同樣的 Shared Secret，藉此解密訊息並建立連線。
+1.  **發送好友邀請（互動式交握）**：
+    *   A 取得 B 的身分公鑰 (`GET /api/v1/identity/{user_id}`)。
+    *   A 生成臨時金鑰 `EK_A`，簽署 transcript 後送出邀請 (`POST /api/v1/friends/requests`)。
+    *   B 接受時生成 `EK_B`，雙方以 `DH(IK_A, EK_B)`、`DH(EK_A, IK_B)`、`DH(EK_A, EK_B)` 推導同一把 Shared Secret。
+2.  **接收與完成好友邀請**：
+    *   B 驗證 A 的簽章、回覆自己的臨時金鑰與以 Shared Secret 加密的問候訊息。
+    *   A 取得 B 的回覆後驗簽並推導相同的 Shared Secret，雙方線外比對六字安全碼。
 3.  **分享日記**：
     *   A 決定將某篇日記分享給好友 B。
     *   A 拿出該日記的 `entry_key`，並使用 **A 與 B 之間的 Shared Secret** 對其重新加密（Wrapped Key）。
@@ -79,10 +79,8 @@
 *   `POST /me/master-key/verifier`：初次設定 Master Key KDF 參數與 Verifier。
 *   `PUT /me/crypto-identity`：上傳公鑰與被 Master Key 加密的私鑰。
 
-### Prekeys 機制
-*   `POST /me/prekeys`：批量上傳一次性 Prekeys。
-*   `GET /me/prekeys/status`：檢查剩餘未被使用的 Prekeys 數量。
-*   `POST /prekeys/claim`：(為了加好友) 領取指定用戶的一把 Prekey 與身分公鑰。
+### 身分查詢 (Identity)
+*   `GET /identity/{user_id}`：取得對方的公開身分金鑰（簽章 + 協議），用於互動式交握。
 
 ### S3 檔案直傳 (Objects)
 *   `POST /objects/presign-upload`：告知後端要上傳幾個加密檔案，獲取對應數量的 PUT Presigned URLs。

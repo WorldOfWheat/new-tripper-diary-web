@@ -20,7 +20,7 @@
 
 `src/lib/crypto/__tests__/` exercises the primitives and flows in isolation:
 master key derivation, identity wrapping/unwrapping and migration, entry key
-wrap/unwrap, prekeys, handshake, sharing/re-key, and verification words.
+wrap/unwrap, the interactive handshake, sharing/re-key, and verification words.
 
 ```bash
 pnpm test          # single run

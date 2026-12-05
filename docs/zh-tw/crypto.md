@@ -27,14 +27,14 @@ master password
    ▼
 Master Key (32 bytes, never sent to server)
    ├── wraps Ed25519 signing private key      ┐
-   ├── wraps X25519 agreement private key     ├ identity bundle
-   ├── wraps each retained prekey private key ┘
+   ├── wraps X25519 agreement private key     ┘ identity bundle
    │
    ├── wraps per-entry entry keys
    └── wraps per-friend shared secrets
-
-entry payload ── encrypted by ── entry key (random 32 bytes)
 ```
+
+**沒有 prekey。** 好友交握是互動式的兩趟流程（見下），只需要雙方的長期身分金鑰，
+不需要任何事先發布、領取或儲存的一次性金鑰池。
 
 Master Key 在 session 期間留在記憶體，並以 hex 快取在 IndexedDB 30 分鐘
 （`MASTER_KEY_EXPIRY_MS`）。JWT/refresh token **不**放在 JS 可讀的儲存空間——它們是
@@ -53,8 +53,8 @@ httpOnly cookie。
 （`signChallenge`），伺服器再以儲存的 verifier 驗簽。Master Key 本身從不離開裝置。
 
 變更 master password 會觸發 **re-key**：用戶端以新的 Master Key 重新包裝身分私鑰
-bundle 與每個已儲存的 prekey 私鑰，並在一次 `/me/re-key` 請求中上傳。伺服器會原子性
-地替換所有包裝後的 blob。
+bundle、日記 entry key 與每位好友的共享密鑰，並在一次 `/me/re-key` 請求中上傳。
+伺服器會原子性地替換所有包裝後的 blob。專案已不再有 prekey 私鑰需要重新包裝。
 
 ## 密碼身分
 
@@ -63,118 +63,91 @@ bundle 與每個已儲存的 prekey 私鑰，並在一次 `/me/re-key` 請求中
 - **Ed25519** 簽章金鑰對（身分認證），以及
 - **X25519** 協議金鑰對（DH）。
 
-`wrapIdentityPrivateKeys(masterKey, identity, prekeyPrivateKeys)` 序列化：
+`wrapIdentityPrivateKeys(masterKey, identity)` 序列化：
 
 ```json
 {
   "signing_private_key_b64": "...",
-  "agreement_private_key_b64": "...",
-  "prekey_private_keys": [{ "prekey_id": 1, "private_key_b64": "..." }]
+  "agreement_private_key_b64": "..."
 }
 ```
 
 並包裝成 `CipherEnvelope`。伺服器明文儲存公鑰，加上這個包裝後的 bundle。
 
 `resolveIdentityFromWrapped()` 同時支援目前的 bundle 格式與舊格式（身分金鑰直接由
-Master Key 衍生），因此舊帳號仍可運作。
+Master Key 衍生），因此舊帳號仍可運作。舊 bundle 若帶有 `prekey_private_keys` 欄位，
+會被忽略。
 
-## Prekeys
+## 好友交握（handshake-v3）
 
-- `generatePrekeys()` 產生一次性 X25519 金鑰對。
-- **公鑰**由 Ed25519 身分金鑰簽署後上傳（`POST /me/prekeys`）。發送者會原子地
-  領取 prekey；`handshake-v2` 會領取兩把（signed-prekey 槽位與可選的
-  one-time-prekey 槽位）。伺服器會：
-  - 以 `(user_id, prekey_id)` 唯一約束拒絕重複的 prekey id；
-  - 拒絕 `identity_version` 與目前身分不符的上傳；
-  - 以 `INSERT ... ON CONFLICT DO NOTHING` 冪等寫入。
-- **私鑰**留在本機，並**各自包裝**後上傳到 `/me/prekey-private-keys`
-  （只追加：`INSERT ... ON CONFLICT DO NOTHING`）。這可避免兩台裝置同時補充時互相
-  覆蓋。
-- `POST /prekeys/claim` 以條件式
-  `UPDATE ... WHERE claimed_by IS NULL` 原子領取，因此兩個並行請求不會拿到同一把
-  prekey。已領取的 prekey 會記錄 `claimed_at`。
-- 領取有 `(claimer, target)` 與 target 的速率上限，避免單一帳號把別人的 prekey
-  pool 耗乾、迫使對方降級到較弱的 handshake。
-- 接收者依 `prekey_id` 只取所需的那一個 prekey，用 Master Key 解開後完成 DH。
-- 清理會依 `PREKEY_CLAIMED_RETENTION_DAYS` 刪除已領取的 prekey，並依
-  `PREKEY_UNCLAIMED_EXPIRY_DAYS` 刪除從未使用的 prekey。
-
-## 好友 handshake（handshake-v2）
-
-> 舊用戶端與既有 handshake 仍使用 `handshake-v1`。新的 handshake 一律使用
-> `handshake-v2`；接收端依 `type` 分流。v2 失敗時**不會**靜默降級成 v1。
+`handshake-v3` 是**互動式**的三重 DH，不再使用 X3DH 的 prekey bundle：
 
 ```mermaid
 sequenceDiagram
-    participant A as 發送者
+    participant A as 發起方 A
     participant S as 伺服器
-    participant B as 接收者
-    A->>S: POST /prekeys/claim (B) ×2
-    S-->>A: IK_B + SPK_B + 可選的 OPK_B
-    A->>A: 驗證每個 prekey 的 Ed25519 簽章
-    A->>A: 推導 sharedSecret、簽署完整 transcript
-    A->>S: POST /friends/requests（含 handshake-v2）
-    S-->>B: GET incoming request / handshake messages
-    B->>B: 驗證 transcript 簽章、推導相同 secret
-    B-->>A: 離線比對 6 字安全碼
+    participant B as 回覆方 B
+
+    A->>S: 取得 B 的身分公鑰
+    A->>A: 產生 EK_A，簽署 initial transcript
+    A->>S: 送出好友邀請（EK_A + 簽章）
+    S-->>B: 轉交邀請與交握訊息
+
+    B->>S: 取得 A 的身分公鑰
+    B->>B: 驗證 A 的簽章（失敗即中止）
+    B->>B: 產生 EK_B、推導 shared secret
+    B->>B: 產生回覆密文與簽章
+    B->>S: 回覆交握 + 接受邀請
+
+    A->>S: 取得 B 的回覆
+    A->>A: 驗證 B 的簽章、推導相同 secret
+    Note over A,B: 線外比對 6 字安全碼
 ```
-
-### 兩個 prekey 槽位
-
-`handshake-v2` 會向收件者領取**兩把不同**的 prekey：
-
-- **signed-prekey 槽位**（`recipient_prekey_id`），以及
-- 可選的 **one-time-prekey 槽位**（`recipient_one_time_prekey_id`）。
-
-用戶端在用之前，必須以收件者的 Ed25519 身分簽章金鑰驗證**兩把** prekey 的簽章。
-主流程中 `verifyPrekeySignature()` 是強制的；驗簽失敗會中止 handshake。
 
 ### DH 輸入
 
-`performSenderKeyAgreement()`（發起方）使用收件者的身分協議金鑰 `IK_B`、
-signed prekey `SPK_B`，以及可選的 one-time prekey `OPK_B`：
+回覆方（B）用 `acceptResponderHandshake()`、發起方（A）用
+`completeInitiatorHandshake()`，兩邊各自用自己的私鑰算出同一組三重 DH：
 
 ```
-DH1 = DH(IK_A, SPK_B)      sender identity  × recipient signed prekey
-DH2 = DH(EK_A, IK_B)       sender ephemeral × recipient identity
-DH3 = DH(EK_A, SPK_B)      sender ephemeral × recipient signed prekey
-DH4 = DH(EK_A, OPK_B)      sender ephemeral × recipient one-time prekey（可選）
+DH1 = DH(IK_A, EK_B)   A 的身分金鑰 × B 的臨時金鑰
+DH2 = DH(EK_A, IK_B)   A 的臨時金鑰 × B 的身分金鑰
+DH3 = DH(EK_A, EK_B)   雙方的臨時金鑰
 ```
 
-沒有 one-time prekey 時會省略 DH4（3-DH 變體）。實作不會再把 DH3 複製成 DH4。
+- `IK_A` / `IK_B`：長期的 X25519 身分協議金鑰。
+- `EK_A` / `EK_B`：每次交握臨時產生的 X25519 金鑰。
+
+`DH1` 讓 B 能認證 A（只有 A 持有 `IK_A` 私鑰），`DH2` 讓 A 能認證 B，`DH3` 把雙方的
+臨時金鑰綁在一起。兩把臨時金鑰都可以在用完後丟棄，提供交握層級的前向保密。
 
 ### KDF 與 transcript 綁定
 
 ```
-F       = 32 bytes 的 0xFF（X25519 domain separator）
-context = "tripper-x3dh-v2" || initiator_signing_pk || recipient_signing_pk
-          || u32(signed_prekey_id) || u32(one_time_prekey_id)
-sharedSecret = BLAKE2b-256(F || DH1 || DH2 || DH3 [|| DH4] || context)
+context = "tripper-dh-v3" || lengthPrefixed(IK_A_signing_pk)
+          || lengthPrefixed(IK_B_signing_pk)
+material = "tripper-dh-v3-kdf" || context || DH1 || DH2 || DH3
+sharedSecret = BLAKE2b-256(material)
 ```
 
-發送者用 Ed25519 身分金鑰簽署**完整 transcript**：
+所有可變長度欄位都做長度前綴編碼，避免拼接歧義。
 
-```
-transcript = context || ephemeral_public_key || canonical(payload_cipher)
-signature  = Ed25519_sign(transcript)
-```
+- **發起方**簽署 `initial transcript`：`context || "initiator" || EK_A`。
+- **回覆方**簽署 `responder transcript`：
+  `context || "responder" || EK_A || EK_B || canonical(payload_cipher)`。
 
-`canonical(payload_cipher)` 會對 `alg`、`version`、`nonce_b64`、
-`ciphertext_b64`、`aad_b64` 做長度前綴編碼。這把雙方身分、兩個 prekey 槽位、
-ephemeral key 與實際密文全部綁在一起。接收者在做任何 DH 之前先驗簽（簽章錯誤會
-拋出 `Invalid handshake signature`）。
+回覆方在做任何 DH 之前先驗發起方簽章；發起方在推導 secret 之前先驗回覆方簽章。
+簽章錯誤會拋出 `Invalid handshake signature`。回覆訊息中的 `payload_cipher` 是以
+shared secret 加密的 greeting，發起方解密成功才代表雙方推導出同一把密鑰。
 
-伺服器也會檢查兩個 prekey id 都屬於收件者、且由發送者領取，並確認
-`using_prekey.prekey_id` 與 `recipient_prekey_id` 一致。這不取代用戶端驗簽，
-只是拒絕格式錯誤或任意的 id。
+伺服器不驗證密碼學簽章，只負責轉交訊息與儲存密文；它會檢查邀請的收件者存在、
+沒有重複邀請等格式條件。
 
-### 不靜默降級
+### 沒有降級路徑
 
-- 發送者若領不到 signed prekey，會直接中止好友請求，**不會**退回 legacy
-  單一 DH。
-- 接收者若無法解開 handshake 指定的 prekey 私鑰，會直接中止，不會默默推導出
-  不同的密鑰。
-- `handshake-v1` 僅為既有 handshake 保留。
+`handshake-v3` 沒有「沒有 prekey 就退回較弱握手」這種分支。舊的 `handshake-v1` /
+`handshake-v2` 已移除；既有好友的 shared secret 仍保存在本機與 `/friend-secrets`，
+不受影響。
 
 推導出的共享密鑰會存在本機，**並且**以 Master Key 包裝後上傳到 `/friend-secrets`，
 因此 IndexedDB 被清除或換裝置後仍可復原。
@@ -189,11 +162,11 @@ hash  = BLAKE2b-256(input)
 words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 ```
 
-雙方在線外（口頭朗讀 / 比對）推導出相同的六個詞。若伺服器在 handshake 期間替換
-身分金鑰，推導出的詞會不同——這就是對抗惡意伺服器換鑰的防線。
+雙方在線外（口頭朗讀 / 比對）推導出相同的六個詞。若伺服器在交握期間替換身分金鑰，
+推導出的詞會不同——這就是對抗惡意伺服器換鑰的防線。
 
 檢視既有好友安全碼時，必須要有已儲存的 shared secret。**沒有**只靠公鑰的備援
-算法，因為那會與 handshake 當下顯示的詞不一致。
+算法，因為那會與交握當下顯示的詞不一致。
 
 ## 本機 TOFU 身分釘選
 
@@ -214,14 +187,14 @@ firstSeenAt, lastSeenAt, verifiedAt
 
 | 流程 | 行為 |
 | ---- | ---- |
-| 發送邀請（`handleAddFriend`） | 第一次看到就釘選；相同就繼續；不同就顯示金鑰變更警告與新的安全碼 |
-| 接受邀請（`handleAccept`） | 對發送者做同樣檢查，通過後才推導 shared secret |
+| 發送邀請（`handleAddFriend`） | 第一次看到就釘選；相同就繼續；**不同就中止**（此時還沒有 shared secret，無法顯示新安全碼） |
+| 接受邀請（`handleAccept`） | 對發送者做同樣檢查；不同時仍顯示新安全碼，但 pin 只在使用者確認後才覆寫 |
+| 完成待處理邀請（`completePendingHandshakes`） | 發起方在收到回覆後才推導 secret；若身分已變更，顯示新安全碼供確認 |
 | 檢視安全碼（`handleShowSecurityCode`） | 金鑰不同就阻擋，並說明舊安全碼已失效；需重新加好友或線外驗證新金鑰 |
 
 第一次釘選時 `verifiedAt` 是空的；使用者確認 6 字安全碼後才會設為現在時間。金鑰
-不同時是**硬失敗**，pin 不會被自動覆寫。Handshake 仍會推導新的安全碼讓使用者線外
-比對，但只有使用者明確確認後才會呼叫 `trustChangedIdentity` 更新 pin。檢視既有好友
-安全碼時，按「完成」也會把 pin 標記為已驗證。
+不同時 pin 不會被自動覆寫；只有使用者明確確認後才會呼叫 `trustChangedIdentity`
+更新 pin。檢視既有好友安全碼時，按「完成」也會把 pin 標記為已驗證。
 
 本機 TOFU 的限制：
 
@@ -263,8 +236,7 @@ firstSeenAt, lastSeenAt, verifiedAt
 用相同的共享密鑰解開。收件者接著可透過 `/objects/presign-download` 下載並解密物件。
 
 限制：若 `friends` 可見性的日記**沒有** `Share` 紀錄，伺服器只有擁有者以 Master Key
-包裝的副本，無法為朋友重新包裝。接收者會得到 404。這由
-`e2e/friends-integration.spec.ts` 涵蓋，且刻意斷言為目前（不理想）的行為。
+包裝的副本，無法為朋友重新包裝。接收者會得到 404。
 
 ## 資料救援、匯出與刪除
 
@@ -274,24 +246,23 @@ firstSeenAt, lastSeenAt, verifiedAt
   E2EE 邊界；請視為敏感資料，不要上傳到共享儲存。
 - **刪除。** 刪除日記會移除伺服器上的中介資料與物件，但本機匯出、瀏覽器下載或
   營運備份中的副本不會自動消失。
-- **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle、prekey 私鑰與朋友
-  共享密鑰可從伺服器還原，不依賴原本的 IndexedDB。
+- **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle 與朋友共享密鑰可從
+  伺服器還原，不依賴原本的 IndexedDB。
 
 ## 已知限制
 
-- **沒有 Double Ratchet。** handshake 推導出的 per-friend 共享密鑰會長期重複使用，
-  用來包裝每一次分享的 entry key。若該密鑰（或 Master Key）外洩，與該好友的過去與
-  未來分享都會曝險。X3DH 只保護初始協議，不保護後續分享串流的前向保密。
-- **signed-prekey 槽位仍是一把一次性 prekey。** handshake-v2 用兩把不同的 one-time
-  prekey，讓 DH3 與 DH4 互相獨立；但還沒有獨立於一次性 pool 之外、可定期輪替的
-  中期 signed prekey。
+- **沒有 Double Ratchet。** 交握推導出的 per-friend 共享密鑰會長期重複使用，用來
+  包裝每一次分享的 entry key。若該密鑰（或 Master Key）外洩，與該好友的過去與未來
+  分享都會曝險。三重 DH 只保護初始協議，不保護後續分享串流的前向保密。
+- **發起方不能提前顯示安全碼。** 互動式交握需要等回覆方提供 `EK_B` 才能推導 secret，
+  所以發起方是在「對方接受後」才看到六字碼；這是移除 prekey 的取捨。
 - **第一次接觸仍需安全碼。** 本機 TOFU 可以抓到第一次之後的金鑰變更，但惡意伺服器
   仍可在任何 pin 存在前給假身分。目前沒有 key transparency log，因此第一次接觸與
   跨裝置的 equivocation 無法自動偵測。
 - **沒有 post-compromise security。** 裝置解鎖時被入侵，攻擊者可讀取 Master Key 與
   後續明文；沒有 ratchet 可恢復。
-- **Legacy handshake。** `handshake-v1` 仍為既有 handshake 保留；它的 DH3 與 DH4
-  共用同一把 prekey，因此仍有上述歷史限制。
+- **既有交握不再相容。** `handshake-v1` / `handshake-v2` 已移除；升級前建立的
+  pending 邀請需要重新送出。
 
 ## 威脅模型
 
@@ -299,11 +270,9 @@ firstSeenAt, lastSeenAt, verifiedAt
 | ---------- | -------- |
 | 讀取資料庫 | 所有密鑰皆為密文；Master Key 從未儲存 |
 | 讀取 S3 | 物件以 entry key 加密 |
-| 在 handshake 期間替換身分金鑰 | 安全碼比對失敗；prekey 簽章可抓到只換 prekey 的情況 |
-| 更換先前已釘選的身分金鑰 | 本機 TOFU pin 會阻擋 handshake，直到使用者確認新的安全碼 |
-| 只替換 prekey、保留身分金鑰 | 用戶端 Ed25519 prekey 驗簽失敗 |
-| 重放/竄改 handshake | 完整 transcript 簽章（身分 + prekey id + ephemeral + payload）+ AEAD 認證 |
-| 耗盡受害者的 prekey pool | 原子領取、prekey id 唯一、target 速率上限、不靜默降級 |
+| 在交握期間替換身分金鑰 | 簽章驗證失敗；安全碼比對也會失敗 |
+| 更換先前已釘選的身分金鑰 | 本機 TOFU pin 會阻擋，直到使用者確認新的安全碼 |
+| 重放/竄改交握 | 完整 transcript 簽章（身分 + 雙方臨時金鑰 + payload）+ AEAD 認證 |
 | 清除本機儲存 / 換裝置 | 包裝後的身分 bundle 與朋友密鑰可從伺服器還原 |
 | 竊取已登入的瀏覽器 | 僅限於記憶體中的 Master Key 生命週期；此情境未防禦——請依賴裝置安全與登出 |
 | 對應用注入腳本（XSS） | 正式環境 CSP 移除 `unsafe-eval`，但解鎖期間 Master Key 仍可被讀取；需注意依賴與輸出安全 |

@@ -4,6 +4,31 @@ All notable changes to the web app are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses semantic
 versioning.
 
+## [Unreleased]
+
+### Security
+
+- The sender now verifies the Ed25519 signature on every claimed prekey before
+  using it. A failed signature aborts the handshake instead of continuing.
+- New handshakes use `handshake-v2`: two distinct prekey slots, a
+  domain-separated KDF (`F` + identity/prekey-id associated data), and an
+  Ed25519 signature over the full transcript (identities, prekey ids, ephemeral
+  key, payload cipher). `handshake-v1` remains for existing handshakes.
+- Removed silent downgrades: claim failures and missing prekey private keys
+  abort the handshake rather than falling back to the weaker single-DH path.
+- The safety-code view no longer uses a public-keys-only fallback; it requires
+  the stored shared secret so its words match the handshake.
+- `sender_identity_version` is taken from the real identity instead of being
+  hard-coded to `1`.
+- `handshake-v2` uses DH1/DH3 with the signed-prekey slot and an optional DH4
+  with a distinct one-time prekey; DH3 is no longer duplicated as DH4.
+
+### Known limitations
+
+- The per-friend shared secret is long-lived and there is no Double Ratchet yet.
+- Identity substitution by a malicious server still requires out-of-band
+  safety-code verification.
+
 ## [1.0.0] - 2026-11-13
 
 First stable release.

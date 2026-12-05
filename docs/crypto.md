@@ -90,54 +90,106 @@ so older accounts still work.
 
 - `generatePrekeys()` creates one-time X25519 key pairs.
 - The **public** half is signed by the Ed25519 identity key and uploaded
-  (`POST /me/prekeys`); senders claim one atomically.
+  (`POST /me/prekeys`). Senders claim prekeys atomically; `handshake-v2` claims
+  two (a signed-prekey slot and an optional one-time-prekey slot). The server
+  enforces a unique
+  `(user_id, prekey_id)` constraint, rejects stale `identity_version` uploads,
+  and writes idempotently (`INSERT ... ON CONFLICT DO NOTHING`).
 - The **private** half stays local and is uploaded **individually wrapped** to
   `/me/prekey-private-keys` (append-only: `INSERT ... ON CONFLICT DO NOTHING`).
   This prevents two devices refilling concurrently from clobbering each other.
+- `POST /prekeys/claim` marks a prekey as claimed with a conditional
+  `UPDATE ... WHERE claimed_by IS NULL`, so two concurrent claims cannot receive
+  the same key. Claimed prekeys record `claimed_at`.
+- Claims are rate-limited per `(claimer, target)` and per target, which prevents
+  one account from draining another user's pool and forcing a weaker handshake.
 - The receiver fetches exactly the prekey it needs by `prekey_id`, unwraps it
   with the Master Key, and completes the DH.
+- Cleanup deletes claimed prekeys after `PREKEY_CLAIMED_RETENTION_DAYS` and
+  unclaimed prekeys after `PREKEY_UNCLAIMED_EXPIRY_DAYS`.
 
-## Friend handshake (X3DH-style)
+## Friend handshake (handshake-v2)
+
+> Older clients and existing handshakes still use `handshake-v1`. New
+> handshakes are always `handshake-v2`; the receiver branches on the `type`
+> field. A v2 failure is **not** silently downgraded to v1.
 
 ```mermaid
 sequenceDiagram
     participant A as Sender
     participant S as Server
     participant B as Recipient
-    A->>S: POST /prekeys/claim (B)
-    S-->>A: IK_B + one-time OPK_B
-    A->>A: derive sharedSecret, encrypt greeting, sign ephemeral key
-    A->>S: POST /friends/requests (+ handshake message)
+    A->>S: POST /prekeys/claim (B) ×2
+    S-->>A: IK_B + SPK_B + optional OPK_B
+    A->>A: verify Ed25519 signature on each prekey
+    A->>A: derive sharedSecret, sign full transcript
+    A->>S: POST /friends/requests (+ handshake-v2)
     S-->>B: GET incoming request / handshake messages
-    B->>B: derive same secret, verify Ed25519 signature
+    B->>B: verify transcript signature, derive same secret
     B-->>A: compare 6-word safety code out-of-band
 ```
 
+### Two prekey slots
+
+`handshake-v2` claims **two distinct** prekeys from the recipient:
+
+- a **signed-prekey slot** (`recipient_prekey_id`), and
+- an optional **one-time-prekey slot** (`recipient_one_time_prekey_id`).
+
+The client verifies the Ed25519 signature on **both** prekeys against the
+recipient's identity signing key before using them. `verifyPrekeySignature()`
+is mandatory in the main flow; a failed signature aborts the handshake.
+
+### DH inputs
+
 `performSenderKeyAgreement()` (initiator) with the recipient's identity
-agreement key `IK_B` and claimed one-time prekey `OPK_B`:
+agreement key `IK_B`, signed prekey `SPK_B`, and optional one-time prekey
+`OPK_B`:
 
 ```
-DH1 = DH(IK_A, OPK_B)      sender identity  × recipient prekey
+DH1 = DH(IK_A, SPK_B)      sender identity  × recipient signed prekey
 DH2 = DH(EK_A, IK_B)       sender ephemeral × recipient identity
-DH3 = DH(EK_A, OPK_B)      sender ephemeral × recipient prekey
-DH4 = DH(EK_A, OPK_B)      (implementation uses the prekey for both slots)
-sharedSecret = BLAKE2b(DH1 || DH2 || DH3 || DH4)
+DH3 = DH(EK_A, SPK_B)      sender ephemeral × recipient signed prekey
+DH4 = DH(EK_A, OPK_B)      sender ephemeral × recipient one-time prekey (optional)
 ```
 
-If no prekey is available it degrades to a single DH `DH(EK_A, IK_B)` for
-backward compatibility.
+When no one-time prekey is available, DH4 is omitted (3-DH variant). The
+implementation never duplicates DH3 as DH4.
 
-The sender then:
+### KDF and transcript binding
 
-1. encrypts a `handshake-v1` greeting with the shared secret (proof of key
-   possession),
-2. signs the ephemeral public key with the Ed25519 identity key,
-3. posts `{ ephemeral public key, wrapped payload, signature, recipient_prekey_id }`
-   to `/friends/requests/{id}/handshake-messages`.
+```
+F       = 32 bytes of 0xFF (X25519 domain separator)
+context = "tripper-x3dh-v2" || initiator_signing_pk || recipient_signing_pk
+          || u32(signed_prekey_id) || u32(one_time_prekey_id)
+sharedSecret = BLAKE2b-256(F || DH1 || DH2 || DH3 [|| DH4] || context)
+```
 
-The receiver runs `performReceiverKeyAgreement()` to derive the same secret and
-verifies the signature (a bad signature throws
+The sender signs a **transcript** with its Ed25519 identity key:
+
+```
+transcript = context || ephemeral_public_key || canonical(payload_cipher)
+signature  = Ed25519_sign(transcript)
+```
+
+`canonical(payload_cipher)` length-prefixes `alg`, `version`, `nonce_b64`,
+`ciphertext_b64`, and `aad_b64`. This binds the identities, both prekey slots,
+the ephemeral key, and the exact ciphertext. The receiver verifies the
+transcript before doing any DH work (a bad signature throws
 `Invalid handshake signature`).
+
+The server also checks that both prekey ids belong to the recipient and were
+claimed by the sender, and that `using_prekey.prekey_id` matches
+`recipient_prekey_id`. This does not replace client-side verification; it only
+rejects malformed/arbitrary ids.
+
+### No silent downgrade
+
+- If the sender cannot claim a signed prekey, the friend request is aborted with
+  an error. It does **not** fall back to the legacy single-DH handshake.
+- If the receiver cannot unwrap a prekey private key that the handshake names,
+  the handshake is aborted. It does not silently derive a different secret.
+- `handshake-v1` remains supported only for existing handshakes.
 
 The derived shared secret is stored locally **and** uploaded wrapped by the
 Master Key to `/friend-secrets`, so it can be restored after IndexedDB is
@@ -156,6 +208,10 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 Both sides derive the same six words out-of-band (read aloud / compare). If the
 server substitutes an identity key during the handshake, the derived words
 differ — this is the defence against a malicious server swapping keys.
+
+The "view safety code" flow for an existing friend requires the stored shared
+secret. There is **no** public-keys-only fallback, because that would produce
+different words from the ones shown during the handshake.
 
 ## Entry encryption
 
@@ -217,14 +273,36 @@ friend. The receiver gets 404. This is covered by
   secrets can be restored from the server after entering the Master Password;
   IndexedDB does not need to survive.
 
+## Known limitations
+
+- **No Double Ratchet.** The handshake derives a long-lived per-friend shared
+  secret that is reused to wrap every shared entry key. If that secret (or the
+  Master Key) leaks, past and future shares with that friend are exposed. The
+  X3DH handshake provides forward secrecy for the initial agreement, not for the
+  ongoing share stream.
+- **The "signed prekey" slot is still a one-time prekey.** handshake-v2 uses two
+  distinct one-time prekeys so DH3 and DH4 are independent, but there is no
+  medium-term rotating signed prekey separate from the one-time pool.
+- **Manual identity verification.** Without key transparency or TOFU pinning, a
+  malicious server that replaces both the identity key and the prekeys can only
+  be detected by comparing the six-word safety code out-of-band.
+- **No post-compromise security.** If a device is compromised while unlocked,
+  the attacker can read the Master Key and future plaintext. There is no
+  ratchet-based recovery.
+- **Legacy handshakes.** `handshake-v1` remains supported for existing
+  handshakes. Its DH3 and DH4 reuse the same prekey, so it has the historical
+  limitations described above.
+
 ## Threat model
 
 | Attacker capability | Mitigation |
 | ------------------- | ---------- |
 | Reads the database | All secrets are ciphertext; Master Key never stored |
 | Reads S3 | Objects are encrypted with entry keys |
-| Substitutes identity keys during handshake | Safety-code comparison fails |
-| Replays/tampers with handshake | Signature verification + AEAD authentication |
+| Substitutes identity keys during handshake | Safety-code comparison fails; prekey signatures catch prekey-only swaps |
+| Substitutes a prekey but keeps the identity key | Client-side Ed25519 prekey signature verification fails |
+| Replays/tampers with handshake | Full-transcript signature (identities + prekey ids + ephemeral + payload) + AEAD authentication |
+| Drains a victim's prekey pool | Atomic claim, unique prekey ids, per-target claim limits, and no silent downgrade |
 | Clears local storage / new device | Wrapped identity bundle and friend secrets restore from server |
 | Steals a signed-in browser | Limited to the in-memory Master Key lifetime; not defended against — use device security and logout |
 | Injects script into the app (XSS) | Production CSP drops `unsafe-eval`; the Master Key is still readable while unlocked, so dependency and output hygiene matter |

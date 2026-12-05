@@ -13,6 +13,128 @@ interface StoredSecret {
 }
 
 /**
+ * Context for the versioned `handshake-v2` key agreement.
+ *
+ * The initiator is the sender of the initial handshake message; the recipient is
+ * the target of the friend request. Both sides must build the same context so
+ * the KDF and transcript signature bind the identities and the prekey ids.
+ */
+export interface HandshakeContext {
+  protocol: "tripper-x3dh-v2";
+  initiatorSigningPublicKeyB64: string;
+  recipientSigningPublicKeyB64: string;
+  recipientSignedPrekeyId?: number | null;
+  recipientOneTimePrekeyId?: number | null;
+  /** Required on the receiver side so it can verify the transcript signature. */
+  payloadCipher?: CipherEnvelope;
+}
+
+// ── handshake-v2 encoding helpers ──────────────────────────────────────
+//
+// Every variable-length field is length-prefixed so the concatenation is
+// unambiguous. This is deliberately explicit instead of using JSON, which does
+// not guarantee a canonical byte representation across clients.
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function utf8(value: string): Uint8Array {
+  return new TextEncoder().encode(value);
+}
+
+function u32(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, false);
+  return out;
+}
+
+function lengthPrefixed(bytes: Uint8Array): Uint8Array {
+  return concatBytes([u32(bytes.length), bytes]);
+}
+
+function serializeEnvelope(envelope: CipherEnvelope): Uint8Array {
+  return concatBytes([
+    lengthPrefixed(utf8(envelope.alg)),
+    u32(envelope.version),
+    lengthPrefixed(fromBase64(envelope.nonce_b64)),
+    lengthPrefixed(fromBase64(envelope.ciphertext_b64)),
+    lengthPrefixed(
+      envelope.aad_b64 ? fromBase64(envelope.aad_b64) : new Uint8Array(0),
+    ),
+  ]);
+}
+
+function handshakeContextBytes(context: HandshakeContext): Uint8Array {
+  return concatBytes([
+    lengthPrefixed(utf8(context.protocol)),
+    lengthPrefixed(fromBase64(context.initiatorSigningPublicKeyB64)),
+    lengthPrefixed(fromBase64(context.recipientSigningPublicKeyB64)),
+    u32(context.recipientSignedPrekeyId ?? 0),
+    u32(context.recipientOneTimePrekeyId ?? 0),
+  ]);
+}
+
+/**
+ * Transcript bound by the handshake-v2 signature:
+ * protocol || initiator signing key || recipient signing key ||
+ * signed-prekey id || one-time-prekey id || ephemeral key || payload cipher.
+ */
+function buildHandshakeTranscript(
+  context: HandshakeContext,
+  ephemeralPublicKey: Uint8Array,
+  payloadCipher: CipherEnvelope,
+): Uint8Array {
+  return concatBytes([
+    handshakeContextBytes(context),
+    lengthPrefixed(ephemeralPublicKey),
+    lengthPrefixed(serializeEnvelope(payloadCipher)),
+  ]);
+}
+
+/**
+ * handshake-v2 KDF.
+ *
+ * F is 32 bytes of 0xFF (the X25519 domain separator from the X3DH spec), and
+ * the context is associated data that binds both identities and the prekey ids.
+ */
+function deriveSharedSecretV2(
+  dhOutputs: Uint8Array[],
+  context: HandshakeContext,
+): Uint8Array {
+  const material = concatBytes([
+    new Uint8Array(32).fill(0xff),
+    ...dhOutputs.map(lengthPrefixed),
+    handshakeContextBytes(context),
+  ]);
+  return sodium.crypto_generichash(32, material, null);
+}
+
+/** Sign a handshake-v2 transcript with the sender's Ed25519 identity key. */
+export async function signHandshakeTranscript(
+  signingPrivateKey: Uint8Array,
+  context: HandshakeContext,
+  ephemeralPublicKey: Uint8Array,
+  payloadCipher: CipherEnvelope,
+): Promise<string> {
+  await ready();
+  const transcript = buildHandshakeTranscript(
+    context,
+    ephemeralPublicKey,
+    payloadCipher,
+  );
+  const signature = sodium.crypto_sign_detached(transcript, signingPrivateKey);
+  return toBase64(signature);
+}
+
+/**
  * Gets or initializes the shared secrets map from IndexedDB
  */
 async function getSecretsMap(): Promise<Record<string, StoredSecret>> {
@@ -239,13 +361,16 @@ export async function performSenderKeyAgreement(
   agreementPrivateKey: Uint8Array,
   signingPrivateKey: Uint8Array,
   recipientAgreementPublicKeyB64: string,
-  recipientPrekeyPublicKeyB64?: string,
+  recipientSignedPrekeyPublicKeyB64?: string,
+  recipientOneTimePrekeyPublicKeyB64?: string,
+  context?: HandshakeContext,
 ): Promise<{
   ephemeralPublicKeyB64: string;
   payloadCipher: CipherEnvelope;
   signatureB64: string;
   sharedSecret: Uint8Array;
   usedPrekey: boolean;
+  protocolVersion: 1 | 2;
 }> {
   await ready();
 
@@ -254,10 +379,81 @@ export async function performSenderKeyAgreement(
   const recipientAgreementKey = fromBase64(recipientAgreementPublicKeyB64);
 
   let sharedSecret: Uint8Array;
-  const usedPrekey = Boolean(recipientPrekeyPublicKeyB64);
+  let usedPrekey = Boolean(recipientSignedPrekeyPublicKeyB64);
+  let protocolVersion: 1 | 2 = 1;
 
-  if (recipientPrekeyPublicKeyB64) {
-    const recipientPrekey = fromBase64(recipientPrekeyPublicKeyB64);
+  if (context) {
+    // ── handshake-v2: two distinct prekey slots + associated-data KDF ──
+    if (!recipientSignedPrekeyPublicKeyB64) {
+      throw new Error("handshake-v2 requires a recipient signed prekey");
+    }
+    if (context.protocol !== "tripper-x3dh-v2") {
+      throw new Error("Unsupported handshake-v2 protocol context");
+    }
+    if (
+      (context.recipientOneTimePrekeyId != null) !==
+      Boolean(recipientOneTimePrekeyPublicKeyB64)
+    ) {
+      throw new Error(
+        "handshake-v2 one-time prekey id and public key must be provided together",
+      );
+    }
+
+    protocolVersion = 2;
+    usedPrekey = true;
+
+    const recipientSignedPrekey = fromBase64(recipientSignedPrekeyPublicKeyB64);
+    const recipientOneTimePrekey = recipientOneTimePrekeyPublicKeyB64
+      ? fromBase64(recipientOneTimePrekeyPublicKeyB64)
+      : null;
+
+    // DH1 = IK_A × SPK_B
+    const dh1 = await generateSharedSecret(agreementPrivateKey, recipientSignedPrekey);
+    // DH2 = EK_A × IK_B
+    const dh2 = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
+    // DH3 = EK_A × SPK_B
+    const dh3 = await generateSharedSecret(ephemeral.privateKey, recipientSignedPrekey);
+    // DH4 = EK_A × OPK_B (optional; omitted when no one-time prekey exists)
+    const dhOutputs = [dh1, dh2, dh3];
+    if (recipientOneTimePrekey) {
+      dhOutputs.push(
+        await generateSharedSecret(ephemeral.privateKey, recipientOneTimePrekey),
+      );
+    }
+
+    sharedSecret = deriveSharedSecretV2(dhOutputs, context);
+
+    // Encrypt the greeting with the derived secret before signing, because the
+    // signature must cover the exact ciphertext that is sent on the wire.
+    const greeting = JSON.stringify({
+      type: "handshake-v2",
+      timestamp: Date.now(),
+    });
+    const payloadCipher = await encryptWithSharedSecret(
+      sharedSecret,
+      sodium.from_string(greeting),
+    );
+
+    const transcript = buildHandshakeTranscript(
+      context,
+      ephemeral.publicKey,
+      payloadCipher,
+    );
+    const signature = sodium.crypto_sign_detached(transcript, signingPrivateKey);
+
+    return {
+      ephemeralPublicKeyB64: toBase64(ephemeral.publicKey),
+      payloadCipher,
+      signatureB64: toBase64(signature),
+      sharedSecret,
+      usedPrekey,
+      protocolVersion,
+    };
+  }
+
+  // ── handshake-v1 (legacy) ────────────────────────────────────────────
+  if (recipientSignedPrekeyPublicKeyB64) {
+    const recipientPrekey = fromBase64(recipientSignedPrekeyPublicKeyB64);
 
     // DH1: our long-term identity agreement key × their prekey
     const dh1 = await generateSharedSecret(agreementPrivateKey, recipientPrekey);
@@ -265,8 +461,7 @@ export async function performSenderKeyAgreement(
     const dh2 = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
     // DH3: our ephemeral key × their prekey
     const dh3 = await generateSharedSecret(ephemeral.privateKey, recipientPrekey);
-    // DH4: our ephemeral key × their one-time prekey (same key here, since the
-    // signed prekey doubles as the one-time prekey in this implementation)
+    // DH4: same prekey in the legacy format (signed prekey == one-time prekey)
     const dh4 = await generateSharedSecret(ephemeral.privateKey, recipientPrekey);
 
     sharedSecret = await combineDhOutputs([dh1, dh2, dh3, dh4]);
@@ -293,6 +488,7 @@ export async function performSenderKeyAgreement(
     signatureB64,
     sharedSecret,
     usedPrekey,
+    protocolVersion,
   };
 }
 
@@ -322,7 +518,9 @@ export async function performReceiverKeyAgreement(
   senderSignatureB64: string,
   senderIdentityPublicKeyB64: string,
   senderAgreementPublicKeyB64?: string,
-  prekeyPrivateKey?: Uint8Array,
+  signedPrekeyPrivateKey?: Uint8Array,
+  oneTimePrekeyPrivateKey?: Uint8Array,
+  context?: HandshakeContext,
 ): Promise<Uint8Array> {
   await ready();
 
@@ -330,6 +528,64 @@ export async function performReceiverKeyAgreement(
   const senderSignature = fromBase64(senderSignatureB64);
   const senderIdentityKey = fromBase64(senderIdentityPublicKeyB64);
 
+  if (context) {
+    // ── handshake-v2 ──────────────────────────────────────────────────
+    if (context.protocol !== "tripper-x3dh-v2") {
+      throw new Error("Unsupported handshake-v2 protocol context");
+    }
+    if (!context.payloadCipher) {
+      throw new Error("handshake-v2 verification requires the payload cipher");
+    }
+    if (!signedPrekeyPrivateKey) {
+      throw new Error("handshake-v2 requires the signed prekey private key");
+    }
+    if (
+      (context.recipientOneTimePrekeyId != null) !==
+      Boolean(oneTimePrekeyPrivateKey)
+    ) {
+      throw new Error(
+        "handshake-v2 one-time prekey id and private key must be provided together",
+      );
+    }
+    if (!senderAgreementPublicKeyB64) {
+      throw new Error("handshake-v2 requires the sender agreement key");
+    }
+
+    // Verify the transcript signature BEFORE doing any DH work.
+    const transcript = buildHandshakeTranscript(
+      context,
+      senderEphemeralKey,
+      context.payloadCipher,
+    );
+    const valid = sodium.crypto_sign_verify_detached(
+      senderSignature,
+      transcript,
+      senderIdentityKey,
+    );
+    if (!valid) {
+      throw new Error("Invalid handshake signature");
+    }
+
+    const senderAgreementKey = fromBase64(senderAgreementPublicKeyB64);
+
+    // DH1 = SPK_B × IK_A
+    const dh1 = await generateSharedSecret(signedPrekeyPrivateKey, senderAgreementKey);
+    // DH2 = IK_B × EK_A
+    const dh2 = await generateSharedSecret(identityPrivateKey, senderEphemeralKey);
+    // DH3 = SPK_B × EK_A
+    const dh3 = await generateSharedSecret(signedPrekeyPrivateKey, senderEphemeralKey);
+    // DH4 = OPK_B × EK_A (optional)
+    const dhOutputs = [dh1, dh2, dh3];
+    if (oneTimePrekeyPrivateKey) {
+      dhOutputs.push(
+        await generateSharedSecret(oneTimePrekeyPrivateKey, senderEphemeralKey),
+      );
+    }
+
+    return deriveSharedSecretV2(dhOutputs, context);
+  }
+
+  // ── handshake-v1 (legacy) ────────────────────────────────────────────
   // Verify the sender's signature on their ephemeral key
   const valid = sodium.crypto_sign_verify_detached(
     senderSignature,
@@ -341,17 +597,17 @@ export async function performReceiverKeyAgreement(
     throw new Error("Invalid handshake signature");
   }
 
-  if (prekeyPrivateKey && senderAgreementPublicKeyB64) {
+  if (signedPrekeyPrivateKey && senderAgreementPublicKeyB64) {
     const senderAgreementKey = fromBase64(senderAgreementPublicKeyB64);
 
     // DH1: our prekey × sender's identity agreement key
-    const dh1 = await generateSharedSecret(prekeyPrivateKey, senderAgreementKey);
+    const dh1 = await generateSharedSecret(signedPrekeyPrivateKey, senderAgreementKey);
     // DH2: our identity agreement key × sender's ephemeral key
     const dh2 = await generateSharedSecret(identityPrivateKey, senderEphemeralKey);
     // DH3: our prekey × sender's ephemeral key
-    const dh3 = await generateSharedSecret(prekeyPrivateKey, senderEphemeralKey);
-    // DH4: our one-time prekey × sender's ephemeral key
-    const dh4 = await generateSharedSecret(prekeyPrivateKey, senderEphemeralKey);
+    const dh3 = await generateSharedSecret(signedPrekeyPrivateKey, senderEphemeralKey);
+    // DH4: legacy format reuses the same prekey
+    const dh4 = await generateSharedSecret(signedPrekeyPrivateKey, senderEphemeralKey);
 
     return await combineDhOutputs([dh1, dh2, dh3, dh4]);
   }

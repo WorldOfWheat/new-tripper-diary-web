@@ -476,10 +476,19 @@ export interface PresignDownloadResponse {
 
 // Friends
 export interface FriendHandshakeMessage {
-  type: 'handshake-v1';
+  type: 'handshake-v1' | 'handshake-v2';
   sender_identity_version: number;
-  /** The recipient's one-time prekey the sender claimed. Absent for legacy handshakes. */
+  /**
+   * The recipient's signed-prekey slot. In `handshake-v1` this single prekey is
+   * used for both the signed-prekey and one-time-prekey DH slots. Absent for
+   * legacy handshakes that used the identity key directly.
+   */
   recipient_prekey_id?: number | null;
+  /**
+   * Optional one-time prekey used for the fourth DH in `handshake-v2`. Absent
+   * when the recipient had no one-time prekeys available (3-DH variant).
+   */
+  recipient_one_time_prekey_id?: number | null;
   sender_ephemeral_public_key_b64: string;
   payload_cipher: CipherEnvelope;
   signature_b64: string;

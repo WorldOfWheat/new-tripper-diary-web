@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers-sumo';
 import { CipherEnvelope, KeyPair } from './types';
 import { fromBase64, ready, toBase64 } from './utils';
+import { decryptPrivateKey, encryptPrivateKey } from './identity';
 import { secureStorage } from '@/lib/storage';
 import { api } from '@/lib/api';
 
@@ -32,8 +33,13 @@ export interface PendingHandshake {
   friendRequestId: string;
   recipientUserId: string;
   recipientDisplayName?: string;
-  /** The initiator's ephemeral X25519 private key, kept until the reply arrives. */
-  ephemeralPrivateKeyB64: string;
+  /**
+   * The initiator's ephemeral X25519 private key wrapped by the Master Key.
+   * The plaintext key never touches IndexedDB.
+   */
+  wrappedEphemeralPrivateKey?: CipherEnvelope;
+  /** Legacy plaintext field from before cross-device recovery. */
+  ephemeralPrivateKeyB64?: string;
   initiatorSigningPublicKeyB64: string;
   recipientSigningPublicKeyB64: string;
   createdAt: number;
@@ -151,7 +157,7 @@ export async function storeSharedSecret(
   userId: string,
   sharedSecret: Uint8Array,
   masterKey?: Uint8Array,
-): Promise<void> {
+): Promise<boolean> {
   const map = await getSecretsMap();
   map[userId] = {
     userId,
@@ -162,13 +168,14 @@ export async function storeSharedSecret(
 
   if (masterKey) {
     try {
-      const { encryptPrivateKey } = await import('@/lib/crypto/identity');
       const wrapped = await encryptPrivateKey(masterKey, sharedSecret);
       await api.putFriendSecret(userId, wrapped);
+      return true;
     } catch {
-      // Best-effort: secret is still saved locally
+      // Best-effort: secret is still saved locally.
     }
   }
+  return false;
 }
 
 /**
@@ -229,6 +236,72 @@ async function getPendingMap(): Promise<Record<string, PendingHandshake>> {
     return raw ? JSON.parse(raw) : {};
   } catch {
     return {};
+  }
+}
+
+/** Wrap an initiator ephemeral private key with the Master Key. */
+export async function wrapPendingHandshakeKey(
+  masterKey: Uint8Array,
+  ephemeralPrivateKey: Uint8Array,
+): Promise<CipherEnvelope> {
+  return encryptPrivateKey(masterKey, ephemeralPrivateKey);
+}
+
+/** Unwrap a stored or server-fetched pending-handshake private key. */
+export async function unwrapPendingHandshakeKey(
+  masterKey: Uint8Array,
+  envelope: CipherEnvelope,
+): Promise<Uint8Array> {
+  return decryptPrivateKey(masterKey, envelope);
+}
+
+/** Resolve a pending handshake's private key, supporting legacy plaintext rows. */
+export async function resolvePendingHandshakeKey(
+  masterKey: Uint8Array,
+  pending: PendingHandshake,
+): Promise<Uint8Array | null> {
+  if (pending.wrappedEphemeralPrivateKey) {
+    return unwrapPendingHandshakeKey(masterKey, pending.wrappedEphemeralPrivateKey);
+  }
+  if (pending.ephemeralPrivateKeyB64) {
+    return fromBase64(pending.ephemeralPrivateKeyB64);
+  }
+  return null;
+}
+
+/**
+ * Re-wrap locally cached pending-handshake keys after a Master Key change.
+ * Rows whose wrapped key cannot be re-wrapped are dropped so the server copy
+ * (which /me/re-key has already re-wrapped) can be restored on the next load.
+ * Legacy plaintext rows are left untouched.
+ */
+export async function rewrapLocalPendingHandshakes(
+  oldMasterKey: Uint8Array,
+  newMasterKey: Uint8Array,
+): Promise<void> {
+  const map = await getPendingMap();
+  let changed = false;
+
+  for (const [requestId, pending] of Object.entries(map)) {
+    if (!pending.wrappedEphemeralPrivateKey) continue;
+    try {
+      const key = await unwrapPendingHandshakeKey(
+        oldMasterKey,
+        pending.wrappedEphemeralPrivateKey,
+      );
+      pending.wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
+        newMasterKey,
+        key,
+      );
+      changed = true;
+    } catch {
+      delete map[requestId];
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await secureStorage.setItem(PENDING_HANDSHAKES_KEY, JSON.stringify(map));
   }
 }
 

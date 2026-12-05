@@ -60,6 +60,11 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
             const { unwrapIdentityPrivateKeys, wrapIdentityPrivateKeys, restoreIdentityFromBundle, deriveLegacyIdentityKeys } =
                 await import("@/lib/crypto/identity");
+            const {
+                rewrapLocalPendingHandshakes,
+                unwrapPendingHandshakeKey,
+                wrapPendingHandshakeKey,
+            } = await import("@/lib/crypto/friends");
 
             const identity = await api.getCryptoIdentity();
 
@@ -78,9 +83,18 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
             }
 
-            // Fetch all entries (with cursor pagination) and friend secrets
-            const [friendSecretsRes] = await Promise.all([
+            // Fetch all entries (with cursor pagination), friend secrets, and
+            // pending handshakes whose ephemeral keys must be re-wrapped.
+            const [friendSecretsRes, outgoingRes] = await Promise.all([
                 api.getFriendSecrets(),
+                // Older servers do not have the outgoing endpoint (and never
+                // stored wrapped pending keys), so treat 404 as "none".
+                api.getOutgoingRequests(200).catch((err) => {
+                    if ((err as { statusCode?: number }).statusCode === 404) {
+                        return { requests: [] };
+                    }
+                    throw err;
+                }),
             ]);
 
             // Paginate through all entries to handle any number of diaries
@@ -133,6 +147,48 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 })
             );
 
+            // Re-wrap pending-handshake ephemeral keys, if any. A transient
+            // failure here must abort the re-key: leaving a key wrapped by the
+            // old Master Key would make that handshake unrecoverable.
+            const rewrappedPendingHandshakeKeys = await Promise.all(
+                (outgoingRes.requests || [])
+                    .filter((req) => req.has_wrapped_ephemeral_key)
+                    .map(async (req) => {
+                        try {
+                            const keyRes = await api.getPendingEphemeralKey(
+                                req.friend_request_id,
+                            );
+                            const key = await unwrapPendingHandshakeKey(
+                                masterKey,
+                                keyRes.wrapped_ephemeral_private_key,
+                            );
+                            const reWrapped = await wrapPendingHandshakeKey(
+                                newSetup.masterKey,
+                                key,
+                            );
+                            return {
+                                friend_request_id: req.friend_request_id,
+                                ciphertext_b64: reWrapped.ciphertext_b64,
+                                alg: reWrapped.alg,
+                                nonce_b64: reWrapped.nonce_b64,
+                                aad_b64: reWrapped.aad_b64 ?? null,
+                                version: reWrapped.version,
+                            };
+                        } catch (err) {
+                            // A key that expired or was completed concurrently is
+                            // already gone; skip it. Other failures must abort the
+                            // re-key so no key stays wrapped by the old Master Key.
+                            if ((err as { statusCode?: number }).statusCode === 404) {
+                                return null;
+                            }
+                            throw err;
+                        }
+                    })
+            );
+            const pendingHandshakeKeys = rewrappedPendingHandshakeKeys.filter(
+                (key): key is NonNullable<typeof key> => key !== null,
+            );
+
             // Single atomic re-key call
             await api.reKey({
                 old_challenge_id: challengeId,
@@ -146,7 +202,16 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 new_private_keys_wrapped_by_master: newPrivateKeysWrapped,
                 entries: rewrappedEntries.filter((e): e is NonNullable<typeof e> => e !== null),
                 friend_secrets: rewrappedFriendSecrets,
+                pending_handshake_keys: pendingHandshakeKeys,
             });
+
+            // Keep locally cached pending handshakes usable with the new key.
+            // Best-effort: the server copy is authoritative and can be restored.
+            try {
+                await rewrapLocalPendingHandshakes(masterKey, newSetup.masterKey);
+            } catch {
+                // Ignore local cache failures after the server re-key committed.
+            }
 
             onStatus({ type: "success", message: t("settings.master_key.success") });
             setOpen(false);

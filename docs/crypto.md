@@ -169,6 +169,16 @@ The derived shared secret is stored locally **and** wrapped with the Master Key
 and uploaded to `/friend-secrets`, so it can be recovered after IndexedDB is
 cleared or on another device.
 
+### Pending handshake recovery
+
+The initiator's ephemeral private key (`EK_A`) is wrapped with the Master Key
+before it is stored locally, and the same wrapped envelope is uploaded with
+`POST /friends/requests`. A `pending_handshake_keys` row keeps it for 30 days so
+a new device can call `GET /friends/requests/outgoing`, fetch the wrapped key,
+unwrap it with the Master Key, and finish the handshake. The key is deleted when
+the handshake completes, the request is rejected, the friendship is removed, or
+the TTL expires. The server never receives the plaintext `EK_A`.
+
 ## Safety code
 
 `computeVerificationWords(mySigningPk, theirSigningPk, sharedSecret)`:
@@ -296,6 +306,12 @@ friend. The recipient gets a 404.
   after the first sighting, but a malicious server can still present a fake
   identity before any pin exists. There is no key transparency log, so first
   contact and cross-device equivocation cannot be detected automatically.
+- **Uploaded wrapped `EK_A` extends the exposure window.** Keeping the wrapped
+  ephemeral key server-side enables cross-device recovery, but if both the
+  Master Key and the server data leak, an attacker can derive shared secrets
+  for *pending* handshakes. Completed friendships already store a wrapped
+  shared secret in `/friend-secrets`, so their exposure is unchanged. Rows are
+  deleted on completion, rejection, friendship removal, and TTL expiry.
 - **No post-compromise security.** If a device is compromised while unlocked, an
   attacker can read the Master Key and subsequent plaintext; there is no ratchet
   to recover.

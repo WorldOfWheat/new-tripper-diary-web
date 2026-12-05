@@ -440,6 +440,8 @@ export interface FriendHandshakeMessage {
 export interface CreateFriendRequestRequest {
   to_user_id: string;
   handshake_message: FriendHandshakeMessage;
+  /** The initiator's ephemeral private key, wrapped by the Master Key. */
+  wrapped_ephemeral_private_key?: CipherEnvelope | null;
 }
 
 export interface CreateFriendRequestResponse {
@@ -458,6 +460,23 @@ export interface FriendRequestIncomingItem {
 export interface ListIncomingFriendRequestsResponse {
   requests: FriendRequestIncomingItem[];
   next_cursor?: string | null;
+}
+
+export interface FriendRequestOutgoingItem {
+  friend_request_id: string;
+  to_user: UserSummary;
+  status: 'pending' | 'active' | 'rejected' | 'cancelled';
+  created_at: string;
+  has_wrapped_ephemeral_key: boolean;
+}
+
+export interface ListOutgoingFriendRequestsResponse {
+  requests: FriendRequestOutgoingItem[];
+  next_cursor?: string | null;
+}
+
+export interface WrappedEphemeralKeyResponse {
+  wrapped_ephemeral_private_key: CipherEnvelope;
 }
 
 export interface HandshakeMessageItem {
@@ -794,6 +813,14 @@ export const api = {
       nonce_b64: string;
       version: number;
     }[];
+    pending_handshake_keys?: {
+      friend_request_id: string;
+      ciphertext_b64: string;
+      alg: string;
+      nonce_b64: string;
+      aad_b64?: string | null;
+      version: number;
+    }[];
   }): Promise<StatusOk> => {
     return request('/me/re-key', {
       method: 'POST',
@@ -954,6 +981,26 @@ export const api = {
   getIncomingRequests: async (limit?: number): Promise<ListIncomingFriendRequestsResponse> => {
     const qs = limit ? `?limit=${limit}` : '';
     return request(`/friends/requests/incoming${qs}`);
+  },
+
+  /** List outgoing pending/active requests (for cross-device handshake recovery) */
+  getOutgoingRequests: async (limit?: number): Promise<ListOutgoingFriendRequestsResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/friends/requests/outgoing${qs}`);
+  },
+
+  /** Fetch the initiator's wrapped pending-handshake private key */
+  getPendingEphemeralKey: async (
+    friendRequestId: string,
+  ): Promise<WrappedEphemeralKeyResponse> => {
+    return request(`/friends/requests/${friendRequestId}/ephemeral-key`);
+  },
+
+  /** Delete the wrapped pending-handshake private key */
+  deletePendingEphemeralKey: async (friendRequestId: string): Promise<StatusOk> => {
+    return request(`/friends/requests/${friendRequestId}/ephemeral-key`, {
+      method: 'DELETE',
+    });
   },
 
   /** Search users by email */

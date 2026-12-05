@@ -152,6 +152,14 @@ shared secret 加密的 greeting，發起方解密成功才代表雙方推導出
 推導出的共享密鑰會存在本機，**並且**以 Master Key 包裝後上傳到 `/friend-secrets`，
 因此 IndexedDB 被清除或換裝置後仍可復原。
 
+### Pending 交握恢復
+
+發起方的臨時私鑰 `EK_A` 會先以 Master Key 包裝才寫入本機，同一份包裝信封也會
+隨 `POST /friends/requests` 上傳。伺服器在 `pending_handshake_keys` 保留 30 天，
+新裝置可透過 `GET /friends/requests/outgoing` 找到未完成的邀請、取得包裝金鑰、
+用 Master Key 解開後完成交握。完成交握、對方拒絕、移除朋友或 TTL 到期時會刪除；
+伺服器從未取得明文 `EK_A`。
+
 ## 安全碼
 
 `computeVerificationWords(mySigningPk, theirSigningPk, sharedSecret)`：
@@ -259,6 +267,10 @@ firstSeenAt, lastSeenAt, verifiedAt
 - **第一次接觸仍需安全碼。** 本機 TOFU 可以抓到第一次之後的金鑰變更，但惡意伺服器
   仍可在任何 pin 存在前給假身分。目前沒有 key transparency log，因此第一次接觸與
   跨裝置的 equivocation 無法自動偵測。
+- **上傳包裝後的 `EK_A` 會擴大曝險窗口。** 把包裝金鑰留在伺服器可換取跨裝置恢復；
+  但若 Master Key 與伺服器資料同時外洩，攻擊者可以推導 **pending** 交握的 shared
+  secret。已完成的好友本來就在 `/friend-secrets` 有包裝 shared secret，曝險不變。
+  資料列會在完成、拒絕、移除朋友與 TTL 到期時刪除。
 - **沒有 post-compromise security。** 裝置解鎖時被入侵，攻擊者可讀取 Master Key 與
   後續明文；沒有 ratchet 可恢復。
 - **既有交握不再相容。** `handshake-v1` / `handshake-v2` 已移除；升級前建立的

@@ -17,6 +17,11 @@ versioning.
   request; it is shown after the responder accepts and the reply is received.
 - `handshake-v1` / `handshake-v2` support was removed. Previously stored shared
   secrets keep working; pending requests must be re-sent.
+- Pending handshakes are now recoverable across devices. The initiator's
+  ephemeral private key is wrapped with the Master Key before being stored
+  locally and uploaded; outgoing requests are listed from the server and
+  completed with the wrapped key. Master-key re-key re-wraps both the server
+  copy and the local cache, and the key is deleted once the handshake finishes.
 
 ### Security
 
@@ -28,6 +33,9 @@ versioning.
   key, payload cipher). `handshake-v1` remains for existing handshakes.
 - Removed silent downgrades: claim failures and missing prekey private keys
   abort the handshake rather than falling back to the weaker single-DH path.
+- The pending-handshake ephemeral private key is now stored as a Master-Key
+  wrapped envelope instead of plaintext in IndexedDB; legacy plaintext rows are
+  still readable and are removed when the handshake completes.
 - The safety-code view no longer uses a public-keys-only fallback; it requires
   the stored shared secret so its words match the handshake.
 - `sender_identity_version` is taken from the real identity instead of being

@@ -7,7 +7,7 @@ import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
-import { api, ApiOfflineError, FriendshipListItem, FriendRequestIncomingItem, UserSummary } from "@/lib/api";
+import { api, ApiOfflineError, FriendshipListItem, FriendRequestIncomingItem, FriendRequestOutgoingItem, UserSummary } from "@/lib/api";
 import { formatDate } from "@/lib/formatDate";
 import { VerifyFriendModal } from "@/components/friends/VerifyFriendModal";
 
@@ -72,31 +72,113 @@ function FriendsContent() {
      */
     const completePendingHandshakes = useCallback(async () => {
         if (state.stage !== "authenticated" || !state.masterKey) return;
+        const masterKey = state.masterKey;
 
         const {
             listPendingHandshakes,
             removePendingHandshake,
             completeInitiatorHandshake,
             storeSharedSecret,
+            storePendingHandshake,
+            resolvePendingHandshakeKey,
         } = await import("@/lib/crypto/friends");
         const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
         const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
-        const { fromBase64 } = await import("@/lib/crypto/utils");
+        const { toBase64 } = await import("@/lib/crypto/utils");
 
         const pendingList = await listPendingHandshakes();
-        if (pendingList.length === 0) return;
+        let outgoingRequests: FriendRequestOutgoingItem[] = [];
+        let outgoingAvailable = false;
+        try {
+            const res = await api.getOutgoingRequests(200);
+            outgoingRequests = res.requests;
+            outgoingAvailable = true;
+        } catch {
+            // Older server or a transient failure: keep local pending rows and
+            // do not prune anything based on an incomplete list.
+        }
+        if (pendingList.length === 0 && outgoingRequests.length === 0) return;
 
         const myIdentity = await api.getCryptoIdentity();
         const identity = await resolveIdentityFromWrapped(
-            state.masterKey,
+            masterKey,
             myIdentity.private_keys_wrapped_by_master,
         );
+        const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+
+        // Restore outgoing handshakes that were started on another device (or
+        // before IndexedDB was cleared) from the wrapped key on the server.
+        const localIds = new Set(pendingList.map((p) => p.friendRequestId));
+        for (const outgoing of outgoingRequests) {
+            if (!outgoing.has_wrapped_ephemeral_key) continue;
+            if (localIds.has(outgoing.friend_request_id)) continue;
+
+            const createdAt = Date.parse(outgoing.created_at);
+            if (
+                Number.isFinite(createdAt) &&
+                Date.now() - createdAt > 30 * 24 * 60 * 60 * 1000
+            ) {
+                await api
+                    .deletePendingEphemeralKey(outgoing.friend_request_id)
+                    .catch(() => {});
+                continue;
+            }
+
+            try {
+                const keyRes = await api.getPendingEphemeralKey(
+                    outgoing.friend_request_id,
+                );
+                const recipientIdentity = await api.getUserIdentity(
+                    outgoing.to_user.user_id,
+                );
+                const restored = {
+                    friendRequestId: outgoing.friend_request_id,
+                    recipientUserId: outgoing.to_user.user_id,
+                    recipientDisplayName: outgoing.to_user.display_name,
+                    wrappedEphemeralPrivateKey: keyRes.wrapped_ephemeral_private_key,
+                    initiatorSigningPublicKeyB64: mySigningPkB64,
+                    recipientSigningPublicKeyB64:
+                        recipientIdentity.signing_public_key_b64,
+                    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+                };
+                await storePendingHandshake(restored);
+                pendingList.push(restored);
+                localIds.add(outgoing.friend_request_id);
+            } catch (err) {
+                const statusCode = (err as { statusCode?: number }).statusCode;
+                if (statusCode !== 404) {
+                    console.warn(
+                        "Failed to restore pending handshake",
+                        outgoing.friend_request_id,
+                        err,
+                    );
+                }
+            }
+        }
+
+        // Drop local pending rows whose request is no longer pending/active on
+        // the server (rejected, cancelled, or the friendship was removed).
+        // Skip this when the server list may have been truncated.
+        if (outgoingAvailable && outgoingRequests.length < 200) {
+            const outgoingIds = new Set(
+                outgoingRequests.map((req) => req.friend_request_id),
+            );
+            for (let i = pendingList.length - 1; i >= 0; i--) {
+                const pending = pendingList[i];
+                if (outgoingIds.has(pending.friendRequestId)) continue;
+                await removePendingHandshake(pending.friendRequestId);
+                pendingList.splice(i, 1);
+            }
+        }
 
         for (const pending of pendingList) {
             try {
                 if (Date.now() - pending.createdAt > 30 * 24 * 60 * 60 * 1000) {
                     // Give up on requests that were never answered.
                     await removePendingHandshake(pending.friendRequestId);
+                    await api
+                        .deletePendingEphemeralKey(pending.friendRequestId)
+                        .catch(() => {});
                     continue;
                 }
 
@@ -106,20 +188,57 @@ function FriendsContent() {
                     .find((h) => h.type === "handshake-v3" && Boolean(h.payload_cipher));
                 if (!reply?.payload_cipher) continue; // not accepted yet
 
+                let ephemeralPrivateKey: Uint8Array | null;
+                try {
+                    ephemeralPrivateKey = await resolvePendingHandshakeKey(
+                        masterKey,
+                        pending,
+                    );
+                } catch {
+                    // The local wrapped key may use a previous Master Key.
+                    // Drop it so the re-wrapped server copy can be restored on
+                    // the next load instead of blocking the handshake forever.
+                    await removePendingHandshake(pending.friendRequestId);
+                    continue;
+                }
+                if (!ephemeralPrivateKey) {
+                    console.warn(
+                        "Pending handshake has no usable ephemeral key",
+                        pending.friendRequestId,
+                    );
+                    continue;
+                }
+
                 const recipientIdentity = await api.getUserIdentity(pending.recipientUserId);
                 const sharedSecret = await completeInitiatorHandshake({
                     initiatorSigningPublicKeyB64: pending.initiatorSigningPublicKeyB64,
                     recipientSigningPublicKeyB64: recipientIdentity.signing_public_key_b64,
                     initiatorAgreementPrivateKey: identity.keyAgreementKey.privateKey,
-                    initiatorEphemeralPrivateKey: fromBase64(pending.ephemeralPrivateKeyB64),
+                    initiatorEphemeralPrivateKey: ephemeralPrivateKey,
                     recipientAgreementPublicKeyB64: recipientIdentity.key_agreement_public_key_b64,
                     recipientEphemeralPublicKeyB64: reply.sender_ephemeral_public_key_b64,
                     recipientPayloadCipher: reply.payload_cipher,
                     recipientSignatureB64: reply.signature_b64,
                 });
 
-                await storeSharedSecret(pending.recipientUserId, sharedSecret, state.masterKey);
-                await removePendingHandshake(pending.friendRequestId);
+                const uploaded = await storeSharedSecret(
+                    pending.recipientUserId,
+                    sharedSecret,
+                    masterKey,
+                );
+                if (uploaded) {
+                    await removePendingHandshake(pending.friendRequestId);
+                    await api
+                        .deletePendingEphemeralKey(pending.friendRequestId)
+                        .catch(() => {});
+                } else {
+                    // Keep the wrapped EK so a later load can retry uploading
+                    // the shared secret before deleting the server copy.
+                    console.warn(
+                        "Keeping pending handshake because the shared secret upload failed",
+                        pending.friendRequestId,
+                    );
+                }
 
                 const words = await computeVerificationWords(
                     pending.initiatorSigningPublicKeyB64,
@@ -140,6 +259,9 @@ function FriendsContent() {
                 if (statusCode === 404) {
                     // Request was rejected/cancelled; stop tracking it.
                     await removePendingHandshake(pending.friendRequestId);
+                    await api
+                        .deletePendingEphemeralKey(pending.friendRequestId)
+                        .catch(() => {});
                 } else {
                     console.warn("Failed to complete pending handshake", pending.friendRequestId, err);
                 }
@@ -373,9 +495,13 @@ function FriendsContent() {
         setAddingFriend(userId);
         setError(null);
         try {
-            const { startInitiatorHandshake, storePendingHandshake } = await import("@/lib/crypto/friends");
+            const {
+                startInitiatorHandshake,
+                storePendingHandshake,
+                wrapPendingHandshakeKey,
+            } = await import("@/lib/crypto/friends");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
-            const { toBase64 } = await import("@/lib/crypto/utils");
+            const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required for key agreement");
@@ -434,6 +560,11 @@ function FriendsContent() {
                 recipientIdentity.display_name ||
                 recipientIdentity.signing_public_key_b64.slice(0, 8);
 
+            const wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
+                masterKey,
+                fromBase64(started.ephemeralPrivateKeyB64),
+            );
+
             const res = await api.sendRequest({
                 to_user_id: userId,
                 handshake_message: {
@@ -442,14 +573,17 @@ function FriendsContent() {
                     sender_ephemeral_public_key_b64: started.ephemeralPublicKeyB64,
                     signature_b64: started.signatureB64,
                 },
+                wrapped_ephemeral_private_key: wrappedEphemeralPrivateKey,
             });
 
-            // Keep the ephemeral private key until the responder replies.
+            // Keep the wrapped ephemeral private key until the responder replies.
+            // The plaintext key never touches IndexedDB; a copy also lives on the
+            // server so this handshake can be finished on another device.
             await storePendingHandshake({
                 friendRequestId: res.friend_request_id,
                 recipientUserId: userId,
                 recipientDisplayName: displayName,
-                ephemeralPrivateKeyB64: started.ephemeralPrivateKeyB64,
+                wrappedEphemeralPrivateKey,
                 initiatorSigningPublicKeyB64: mySigningPkB64,
                 recipientSigningPublicKeyB64: recipientIdentity.signing_public_key_b64,
                 createdAt: Date.now(),

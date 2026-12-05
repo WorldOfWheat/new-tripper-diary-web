@@ -213,6 +213,46 @@ The "view safety code" flow for an existing friend requires the stored shared
 secret. There is **no** public-keys-only fallback, because that would produce
 different words from the ones shown during the handshake.
 
+## Local TOFU identity pinning
+
+The client pins a friend's long-lived identity keys the first time it sees them
+(Trust On First Use). Pins are stored in a **dedicated IndexedDB database**
+(`tripper_diary_identity_pins`), not in `secureStorage`, because a 401 clears
+`secureStorage` and would erase the trust history. Pins are scoped by the
+signed-in owner user id, so multiple accounts on one browser do not share them.
+
+A pin records:
+
+```
+ownerUserId, friendUserId,
+signingPublicKeyB64, agreementPublicKeyB64, identityVersion,
+firstSeenAt, lastSeenAt, verifiedAt
+```
+
+The check runs at every place friend identity keys are fetched:
+
+| Flow | Behaviour |
+| ---- | --------- |
+| Sending a request (`handleAddFriend`) | Pin the recipient on first use; on a match, continue; on a mismatch, show the identity-change warning with the new safety code |
+| Accepting a request (`handleAccept`) | Same check for the sender before deriving the shared secret |
+| Viewing a safety code (`handleShowSecurityCode`) | On a mismatch, block and explain that the old code is invalid; the user must re-add the friend or verify the new key out-of-band |
+
+On first use the pin is stored unverified. Confirming the six-word safety code
+sets `verifiedAt`. A key mismatch is a **hard failure**: the pin is never
+overwritten automatically. The handshake may still derive the new safety code so
+the user can compare it with the other person, but the new key is only trusted
+after the user explicitly confirms it (`trustChangedIdentity`). Viewing an
+existing friend's code also marks the pin verified when the user clicks Done.
+
+Limits of local TOFU:
+
+- It does not protect the **first** contact. A malicious server can present a
+  fake identity before any pin exists; the six-word safety code is still the
+  first-contact defence.
+- Pins are per-device. A new device or cleared site data starts TOFU again.
+- It does not detect a server showing different key histories to different
+  devices (equivocation). That requires a transparency log.
+
 ## Entry encryption
 
 - `generateEntryKey()` — 32 random bytes.
@@ -283,9 +323,10 @@ friend. The receiver gets 404. This is covered by
 - **The "signed prekey" slot is still a one-time prekey.** handshake-v2 uses two
   distinct one-time prekeys so DH3 and DH4 are independent, but there is no
   medium-term rotating signed prekey separate from the one-time pool.
-- **Manual identity verification.** Without key transparency or TOFU pinning, a
-  malicious server that replaces both the identity key and the prekeys can only
-  be detected by comparing the six-word safety code out-of-band.
+- **First contact still needs the safety code.** Local TOFU pinning detects key
+  changes after the first sighting, but a malicious server can present a fake
+  identity before any pin exists. There is no key transparency log yet, so first
+  contact and cross-device equivocation are not detected automatically.
 - **No post-compromise security.** If a device is compromised while unlocked,
   the attacker can read the Master Key and future plaintext. There is no
   ratchet-based recovery.
@@ -300,6 +341,7 @@ friend. The receiver gets 404. This is covered by
 | Reads the database | All secrets are ciphertext; Master Key never stored |
 | Reads S3 | Objects are encrypted with entry keys |
 | Substitutes identity keys during handshake | Safety-code comparison fails; prekey signatures catch prekey-only swaps |
+| Changes a previously pinned identity key | Local TOFU pin blocks the handshake until the user confirms the new safety code |
 | Substitutes a prekey but keeps the identity key | Client-side Ed25519 prekey signature verification fails |
 | Replays/tampers with handshake | Full-transcript signature (identities + prekey ids + ephemeral + payload) + AEAD authentication |
 | Drains a victim's prekey pool | Atomic claim, unique prekey ids, per-target claim limits, and no silent downgrade |

@@ -195,6 +195,42 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 檢視既有好友安全碼時，必須要有已儲存的 shared secret。**沒有**只靠公鑰的備援
 算法，因為那會與 handshake 當下顯示的詞不一致。
 
+## 本機 TOFU 身分釘選
+
+用戶端第一次看到好友的長期身分金鑰時，會把它們釘選起來（Trust On First Use）。
+釘選資料存在**獨立的 IndexedDB database**（`tripper_diary_identity_pins`），而不是
+`secureStorage`，因為 401 會清除 `secureStorage`，把信任歷史一起洗掉。釘選會依登入
+的 owner user id 隔離，同一台瀏覽器的不同帳號不會共用。
+
+每筆釘選包含：
+
+```
+ownerUserId, friendUserId,
+signingPublicKeyB64, agreementPublicKeyB64, identityVersion,
+firstSeenAt, lastSeenAt, verifiedAt
+```
+
+每次取得好友身分金鑰時都會檢查：
+
+| 流程 | 行為 |
+| ---- | ---- |
+| 發送邀請（`handleAddFriend`） | 第一次看到就釘選；相同就繼續；不同就顯示金鑰變更警告與新的安全碼 |
+| 接受邀請（`handleAccept`） | 對發送者做同樣檢查，通過後才推導 shared secret |
+| 檢視安全碼（`handleShowSecurityCode`） | 金鑰不同就阻擋，並說明舊安全碼已失效；需重新加好友或線外驗證新金鑰 |
+
+第一次釘選時 `verifiedAt` 是空的；使用者確認 6 字安全碼後才會設為現在時間。金鑰
+不同時是**硬失敗**，pin 不會被自動覆寫。Handshake 仍會推導新的安全碼讓使用者線外
+比對，但只有使用者明確確認後才會呼叫 `trustChangedIdentity` 更新 pin。檢視既有好友
+安全碼時，按「完成」也會把 pin 標記為已驗證。
+
+本機 TOFU 的限制：
+
+- **不保護第一次接觸**。惡意伺服器可以在任何 pin 存在之前給假身分；第一次仍要靠
+  6 字安全碼。
+- **釘選是 per-device**。換裝置或清除網站資料後會重新 TOFU。
+- **不偵測 equivocation**。伺服器對不同裝置展示不同金鑰歷史時，需要 key
+  transparency log 才能發現。
+
 ## 日記加密
 
 - `generateEntryKey()` — 32 個隨機位元組。
@@ -249,8 +285,9 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 - **signed-prekey 槽位仍是一把一次性 prekey。** handshake-v2 用兩把不同的 one-time
   prekey，讓 DH3 與 DH4 互相獨立；但還沒有獨立於一次性 pool 之外、可定期輪替的
   中期 signed prekey。
-- **手動驗證身分。** 沒有 key transparency 或 TOFU pinning；若惡意伺服器同時替換
-  身分金鑰與 prekey，只能靠線外比對 6 字安全碼發現。
+- **第一次接觸仍需安全碼。** 本機 TOFU 可以抓到第一次之後的金鑰變更，但惡意伺服器
+  仍可在任何 pin 存在前給假身分。目前沒有 key transparency log，因此第一次接觸與
+  跨裝置的 equivocation 無法自動偵測。
 - **沒有 post-compromise security。** 裝置解鎖時被入侵，攻擊者可讀取 Master Key 與
   後續明文；沒有 ratchet 可恢復。
 - **Legacy handshake。** `handshake-v1` 仍為既有 handshake 保留；它的 DH3 與 DH4
@@ -263,6 +300,7 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 | 讀取資料庫 | 所有密鑰皆為密文；Master Key 從未儲存 |
 | 讀取 S3 | 物件以 entry key 加密 |
 | 在 handshake 期間替換身分金鑰 | 安全碼比對失敗；prekey 簽章可抓到只換 prekey 的情況 |
+| 更換先前已釘選的身分金鑰 | 本機 TOFU pin 會阻擋 handshake，直到使用者確認新的安全碼 |
 | 只替換 prekey、保留身分金鑰 | 用戶端 Ed25519 prekey 驗簽失敗 |
 | 重放/竄改 handshake | 完整 transcript 簽章（身分 + prekey id + ephemeral + payload）+ AEAD 認證 |
 | 耗盡受害者的 prekey pool | 原子領取、prekey id 唯一、target 速率上限、不靜默降級 |

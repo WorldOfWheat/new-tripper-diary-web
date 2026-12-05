@@ -32,6 +32,9 @@ function FriendsContent() {
         userId: string;
         displayName: string;
         words: string[];
+        identityChanged?: boolean;
+        oldFingerprint?: string;
+        newFingerprint?: string;
     } | null>(null);
     const [verifyLoading, setVerifyLoading] = useState(false);
 
@@ -45,13 +48,21 @@ function FriendsContent() {
         replySignatureB64: string;
         protocolType: "handshake-v1" | "handshake-v2";
         senderIdentityVersion: number;
+        identityChanged: boolean;
+        senderIdentity: import("@/lib/crypto/identityPin").IdentityLike;
     } | null>(null);
 
     const [pendingSend, setPendingSend] = useState<{
         userId: string;
         displayName: string;
         payload: import("@/lib/api").CreateFriendRequestRequest;
+        identityChanged: boolean;
+        recipientIdentity: import("@/lib/crypto/identityPin").IdentityLike;
     } | null>(null);
+
+    // Stable owner id for the local TOFU pin namespace. Pins are scoped per
+    // signed-in account, so multiple accounts on one browser do not share them.
+    const ownerUserId = state.stage === "authenticated" ? state.userId : null;
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -116,13 +127,41 @@ function FriendsContent() {
         setError(null);
 
         try {
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            const {
+                markIdentityVerified,
+                trustChangedIdentity,
+            } = await import("@/lib/crypto/identityPin");
+
+            if (verifyModal.type === "view") {
+                // The user just confirmed the six words for an existing friend.
+                await markIdentityVerified(ownerUserId, verifyModal.userId);
+                return;
+            }
+
             if (verifyModal.type === "send" && pendingSend) {
+                // A changed identity is only overwritten after the user explicitly
+                // confirmed the new safety code in this modal.
+                if (pendingSend.identityChanged) {
+                    await trustChangedIdentity(ownerUserId, pendingSend.recipientIdentity);
+                } else {
+                    await markIdentityVerified(ownerUserId, pendingSend.userId);
+                }
                 await api.sendRequest(pendingSend.payload);
                 setSearchResults((prev) =>
                     prev?.filter((u) => u.user_id !== pendingSend.userId) || null,
                 );
                 setError(t("friends.friend_request_sent", { name: pendingSend.displayName }));
             } else if (verifyModal.type === "accept" && pendingAccept) {
+                if (pendingAccept.identityChanged) {
+                    await trustChangedIdentity(ownerUserId, pendingAccept.senderIdentity);
+                } else {
+                    await markIdentityVerified(ownerUserId, pendingAccept.userId);
+                }
+
                 const sodium = (await import("libsodium-wrappers-sumo")).default;
                 await sodium.ready;
 
@@ -151,7 +190,7 @@ function FriendsContent() {
             setPendingSend(null);
             setVerifyLoading(false);
         }
-    }, [verifyModal, pendingSend, pendingAccept, loadData, t]);
+    }, [verifyModal, pendingSend, pendingAccept, loadData, t, ownerUserId]);
 
     // ── Accept (Phase 1: compute shared secret, show verification) ─────
 
@@ -253,6 +292,38 @@ function FriendsContent() {
                 context,
             );
 
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            // Local TOFU: compare the sender's long-lived keys with the pin from
+            // the first time this device saw them. This runs after the handshake
+            // signature is verified, so we never pin an identity that did not
+            // authenticate the handshake. A mismatch is not fatal yet — the new
+            // safety code is still shown for out-of-band verification, but the pin
+            // is only overwritten after the user confirms it.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+
+            let identityChanged = false;
+            let oldFingerprint: string | undefined;
+            let newFingerprint: string | undefined;
+            try {
+                await pinOrVerifyIdentity(ownerUserId, senderIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    identityChanged = true;
+                    oldFingerprint = await fingerprintPin(err.pinned);
+                    newFingerprint = await fingerprintIdentity(err.current);
+                } else {
+                    throw err;
+                }
+            }
+
             // Store shared secret locally AND upload wrapped copy to server
             await storeSharedSecret(fromUserId, sharedSecret, masterKey);
 
@@ -318,19 +389,24 @@ function FriendsContent() {
                 replySignatureB64,
                 protocolType: h.type,
                 senderIdentityVersion: myIdentity.identity_version,
+                identityChanged,
+                senderIdentity,
             });
             setVerifyModal({
                 type: "accept",
                 userId: fromUserId,
                 displayName,
                 words,
+                identityChanged,
+                oldFingerprint,
+                newFingerprint,
             });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to compute shared secret");
         } finally {
             setAcceptingId(null);
         }
-    }, [state]);
+    }, [state, ownerUserId]);
 
     // ── Send Friend Request (Phase 1: compute, show verification) ──────
 
@@ -414,6 +490,38 @@ function FriendsContent() {
                 }
             }
 
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            // Local TOFU: detect a server-side identity-key substitution after the
+            // first time this device saw the recipient. On mismatch we still
+            // derive the new safety code for out-of-band verification, but the pin
+            // is only updated after the user confirms it. The check runs after the
+            // prekey signatures pass, so we never pin an identity whose keys did
+            // not authenticate the prekey bundle.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+
+            let identityChanged = false;
+            let oldFingerprint: string | undefined;
+            let newFingerprint: string | undefined;
+            try {
+                await pinOrVerifyIdentity(ownerUserId, recipientIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    identityChanged = true;
+                    oldFingerprint = await fingerprintPin(err.pinned);
+                    newFingerprint = await fingerprintIdentity(err.current);
+                } else {
+                    throw err;
+                }
+            }
+
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
             // Must NOT be re-derived from the master key (see identity.ts).
             const myIdentity = await api.getCryptoIdentity();
@@ -477,14 +585,28 @@ function FriendsContent() {
             const user = searchResults?.find((u) => u.user_id === userId);
             const displayName = user?.display_name || recipientIdentity.signing_public_key_b64.slice(0, 8);
 
-            setPendingSend({ userId, displayName, payload });
-            setVerifyModal({ type: "send", userId, displayName, words });
+            setPendingSend({
+                userId,
+                displayName,
+                payload,
+                identityChanged,
+                recipientIdentity,
+            });
+            setVerifyModal({
+                type: "send",
+                userId,
+                displayName,
+                words,
+                identityChanged,
+                oldFingerprint,
+                newFingerprint,
+            });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to send friend request");
         } finally {
             setAddingFriend(null);
         }
-    }, [state, searchResults]);
+    }, [state, ownerUserId, searchResults]);
 
     // ── View Security Code (for existing friends) ─────────────────────
 
@@ -511,6 +633,36 @@ function FriendsContent() {
             // Get friend's identity from server
             const friendIdentity = await api.getUserIdentity(userId);
 
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            // A changed identity makes the stored shared secret (and therefore
+            // the old safety code) invalid. Block the view instead of showing a
+            // code that cannot be meaningfully compared.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+            try {
+                await pinOrVerifyIdentity(ownerUserId, friendIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    const oldFp = await fingerprintPin(err.pinned);
+                    const newFp = await fingerprintIdentity(err.current);
+                    throw new Error(
+                        t("friends.identity_changed_view", {
+                            name: displayName,
+                            oldFingerprint: oldFp,
+                            newFingerprint: newFp,
+                        }),
+                    );
+                }
+                throw err;
+            }
+
             // The safety code MUST include the shared secret. A public-keys-only
             // fallback produces different words from the ones shown during the
             // handshake, which is worse than showing no code at all.
@@ -531,7 +683,7 @@ function FriendsContent() {
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to compute security code");
         }
-    }, [state]);
+    }, [state, ownerUserId, t]);
 
     const handleReject = async (requestId: string) => {
         try {
@@ -804,6 +956,9 @@ function FriendsContent() {
                 words={verifyModal?.words || []}
                 loading={verifyLoading}
                 readonly={verifyModal?.type === "view"}
+                identityChanged={verifyModal?.identityChanged}
+                oldFingerprint={verifyModal?.oldFingerprint}
+                newFingerprint={verifyModal?.newFingerprint}
                 onConfirm={handleVerifyConfirm}
                 onCancel={handleVerifyCancel}
             />

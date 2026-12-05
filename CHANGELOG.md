@@ -22,12 +22,17 @@ versioning.
   hard-coded to `1`.
 - `handshake-v2` uses DH1/DH3 with the signed-prekey slot and an optional DH4
   with a distinct one-time prekey; DH3 is no longer duplicated as DH4.
+- Added local TOFU identity pinning in a dedicated IndexedDB database. The first
+  sighting of a friend's Ed25519/X25519 keys is recorded; later changes block the
+  handshake and show old/new fingerprints until the user confirms the new
+  six-word safety code. Pins are scoped per account and survive logout/401.
 
 ### Known limitations
 
 - The per-friend shared secret is long-lived and there is no Double Ratchet yet.
-- Identity substitution by a malicious server still requires out-of-band
-  safety-code verification.
+- Local TOFU detects identity-key changes after first contact, but first contact
+  still requires out-of-band safety-code verification, and there is no key
+  transparency log for cross-device equivocation.
 
 ## [1.0.0] - 2026-11-13
 

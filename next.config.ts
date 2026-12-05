@@ -49,6 +49,9 @@ const nextConfig: NextConfig = {
   async headers() {
     const apiUrl = process.env.API_URL || "";
     const apiPort = apiUrl ? new URL(apiUrl).origin : "";
+    // Origin the browser uses for presigned S3/MinIO URLs. Set at build time
+    // (e.g. http://localhost:9000 for the local compose stack).
+    const s3Origin = process.env.S3_PUBLIC_ORIGIN || "";
     // Next.js needs unsafe-inline for hydration; unsafe-eval is only required
     // by the dev server/HMR. Production keeps wasm-unsafe-eval for libsodium.
     const isDev = process.env.NODE_ENV !== "production";
@@ -58,6 +61,7 @@ const nextConfig: NextConfig = {
     const connectSrc = [
       "'self'",
       apiPort,
+      s3Origin,
       isDev ? "http://localhost:8000" : "",
       // Presigned S3/MinIO URLs live on an origin chosen at deploy time.
       "https:",

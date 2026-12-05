@@ -18,6 +18,8 @@
 3. 上傳到 S3 前先加密日記 payload，
 4. 在本機解密下載內容。
 
+中介資料（標題、標籤、日期、字數、可見性）維持明文，讓伺服器能列表、篩選與統計。
+
 ## 執行環境拓撲
 
 ```
@@ -152,6 +154,17 @@ new entry page
 
 讀取時反向操作：取得日記 → 用 Master Key（或朋友共享金鑰）解開 manifest/entry
 key → presign 下載 → 取得物件 → 解密。
+
+## 標籤與本機搜尋
+
+標籤是明文、以使用者為範圍的中介資料（`tags` / `entry_tags` 資料表），由
+`/api/v1/entries/tags` 與列表的 `?tag=` 篩選提供。編輯器使用 `TagInput`，列表顯示
+可導向 `/diary?tag=...` 的標籤 chips。
+
+由於日記內文仍加密，全文搜尋是瀏覽器端索引：`src/lib/searchIndex.ts` 以
+`updated_at` 為鍵，將解密文字快取在 IndexedDB；`src/lib/searchText.ts` 對標題、
+標籤與內文計分並產生摘要。索引會增量更新、不會上傳，並由 `AuthProvider` 在登出
+（以及 401 重導路徑）時清除。
 
 ## 安全標頭
 

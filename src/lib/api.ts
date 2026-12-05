@@ -58,6 +58,10 @@ export class ApiOfflineError extends Error {
 function redirectToLogin() {
   if (typeof window !== "undefined") {
     secureStorage.clear().catch(() => { });
+    // The local full-text index holds decrypted content; drop it with the session.
+    import("@/lib/searchIndex")
+      .then(({ clearSearchIndex }) => clearSearchIndex())
+      .catch(() => { });
   }
   // Use window.location to force full page reload and reset all React state
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/login")) {
@@ -152,8 +156,10 @@ export async function computeSha256Base64(bytes: Uint8Array): Promise<string> {
 // ---------------------------------------------------------------------------
 
 // Auth
+export type OAuthProviderName = 'google' | 'github' | 'oidc';
+
 export interface OAuthProvider {
-  provider: 'google' | 'github' | 'keycloak';
+  provider: OAuthProviderName;
   auth_url: string;
 }
 
@@ -163,7 +169,7 @@ export interface OAuthProvidersResponse {
 }
 
 export interface OAuthCallbackRequest {
-  provider: 'google' | 'github' | 'keycloak';
+  provider: OAuthProviderName;
   code: string;
   redirect_uri: string;
   state: string;
@@ -325,9 +331,20 @@ export interface ApiEntrySummary {
   title: string;
   starred: boolean;
   occurred_on: string;
+  visibility?: string;
   word_count?: number;
+  tags?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface TagCount {
+  name: string;
+  count: number;
+}
+
+export interface ListTagsResponse {
+  tags: TagCount[];
 }
 
 export interface ListEntriesResponse {
@@ -341,6 +358,8 @@ export interface ApiEntryDetail {
   starred: boolean;
   occurred_on: string;
   visibility?: string;
+  word_count?: number;
+  tags?: string[];
   created_at: string;
   updated_at: string;
   /** Present when the entry belongs to another user (shared/friend entry). */
@@ -360,6 +379,7 @@ export interface CreateEntryRequest {
   starred: boolean;
   occurred_on: string;
   visibility: 'private' | 'friends' | 'public';
+  tags?: string[];
   entry_key_wrapped_by_master?: CipherEnvelope | null;
   payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: { text_object_id: string; image_object_ids: string[] };
@@ -376,6 +396,7 @@ export interface PatchEntryRequest {
   starred?: boolean | null;
   occurred_on?: string | null;
   visibility?: 'private' | 'friends' | 'public' | null;
+  tags?: string[] | null;
 }
 
 export interface ReplaceEntryPayloadRequest {
@@ -392,6 +413,7 @@ export interface ListEntriesParams {
   from?: string | null;
   to?: string | null;
   starred?: boolean | null;
+  tag?: string | null;
   sort?: 'occurred_on_desc' | 'occurred_on_asc' | string;
   limit?: number;
   cursor?: string | null;
@@ -454,10 +476,19 @@ export interface PresignDownloadResponse {
 
 // Friends
 export interface FriendHandshakeMessage {
-  type: 'handshake-v1';
+  type: 'handshake-v1' | 'handshake-v2';
   sender_identity_version: number;
-  /** The recipient's one-time prekey the sender claimed. Absent for legacy handshakes. */
+  /**
+   * The recipient's signed-prekey slot. In `handshake-v1` this single prekey is
+   * used for both the signed-prekey and one-time-prekey DH slots. Absent for
+   * legacy handshakes that used the identity key directly.
+   */
   recipient_prekey_id?: number | null;
+  /**
+   * Optional one-time prekey used for the fourth DH in `handshake-v2`. Absent
+   * when the recipient had no one-time prekeys available (3-DH variant).
+   */
+  recipient_one_time_prekey_id?: number | null;
   sender_ephemeral_public_key_b64: string;
   payload_cipher: CipherEnvelope;
   signature_b64: string;
@@ -901,6 +932,7 @@ export const api = {
     if (params.from) searchParams.set('from', params.from);
     if (params.to) searchParams.set('to', params.to);
     if (params.starred !== undefined && params.starred !== null) searchParams.set('starred', String(params.starred));
+    if (params.tag) searchParams.set('tag', params.tag);
     if (params.sort) searchParams.set('sort', params.sort);
     if (params.limit) searchParams.set('limit', String(params.limit));
     if (params.cursor) searchParams.set('cursor', params.cursor);
@@ -951,6 +983,11 @@ export const api = {
   /** Get only entry dates (for calendar highlighting) */
   getEntryDates: async (): Promise<EntryDatesResponse> => {
     return request('/entries/dates');
+  },
+
+  /** List the current user's tags with usage counts */
+  getTags: async (): Promise<ListTagsResponse> => {
+    return request('/entries/tags');
   },
 
   /** List public entries from all users */

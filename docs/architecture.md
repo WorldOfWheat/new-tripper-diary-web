@@ -20,6 +20,9 @@ There is no plaintext diary data on the server. The browser:
 3. encrypts entry payloads before uploading them to S3,
 4. decrypts downloads locally.
 
+Metadata (title, tags, dates, word count, visibility) stays plaintext so the
+server can list, filter, and aggregate entries.
+
 ## Runtime topology
 
 ```
@@ -158,6 +161,18 @@ server can authorise presigned downloads; the objects themselves stay encrypted.
 
 Reading reverses this: fetch entry → unwrap manifest/entry key with the Master
 Key (or a friend-shared key) → presign download → fetch objects → decrypt.
+
+## Tags and local search
+
+Tags are plaintext, per-user metadata (`tags` / `entry_tags` tables) exposed by
+`/api/v1/entries/tags` and the `?tag=` list filter. The editor uses `TagInput`,
+and the list shows tag chips that map to `/diary?tag=...`.
+
+Because entry bodies stay encrypted, full-text search is a browser-side index:
+`src/lib/searchIndex.ts` caches decrypted text in IndexedDB keyed by
+`updated_at`, and `src/lib/searchText.ts` scores title/tag/content matches and
+builds snippets. The index is incremental, never uploaded, and cleared by
+`AuthProvider` on logout (and by the 401 redirect path).
 
 ## Security headers
 

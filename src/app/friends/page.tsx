@@ -32,6 +32,9 @@ function FriendsContent() {
         userId: string;
         displayName: string;
         words: string[];
+        identityChanged?: boolean;
+        oldFingerprint?: string;
+        newFingerprint?: string;
     } | null>(null);
     const [verifyLoading, setVerifyLoading] = useState(false);
 
@@ -43,13 +46,23 @@ function FriendsContent() {
         replyEphemeralPubB64: string;
         replyCipher: import("@/lib/crypto/types").CipherEnvelope;
         replySignatureB64: string;
+        protocolType: "handshake-v1" | "handshake-v2";
+        senderIdentityVersion: number;
+        identityChanged: boolean;
+        senderIdentity: import("@/lib/crypto/identityPin").IdentityLike;
     } | null>(null);
 
     const [pendingSend, setPendingSend] = useState<{
         userId: string;
         displayName: string;
         payload: import("@/lib/api").CreateFriendRequestRequest;
+        identityChanged: boolean;
+        recipientIdentity: import("@/lib/crypto/identityPin").IdentityLike;
     } | null>(null);
+
+    // Stable owner id for the local TOFU pin namespace. Pins are scoped per
+    // signed-in account, so multiple accounts on one browser do not share them.
+    const ownerUserId = state.stage === "authenticated" ? state.userId : null;
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -114,20 +127,48 @@ function FriendsContent() {
         setError(null);
 
         try {
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            const {
+                markIdentityVerified,
+                trustChangedIdentity,
+            } = await import("@/lib/crypto/identityPin");
+
+            if (verifyModal.type === "view") {
+                // The user just confirmed the six words for an existing friend.
+                await markIdentityVerified(ownerUserId, verifyModal.userId);
+                return;
+            }
+
             if (verifyModal.type === "send" && pendingSend) {
+                // A changed identity is only overwritten after the user explicitly
+                // confirmed the new safety code in this modal.
+                if (pendingSend.identityChanged) {
+                    await trustChangedIdentity(ownerUserId, pendingSend.recipientIdentity);
+                } else {
+                    await markIdentityVerified(ownerUserId, pendingSend.userId);
+                }
                 await api.sendRequest(pendingSend.payload);
                 setSearchResults((prev) =>
                     prev?.filter((u) => u.user_id !== pendingSend.userId) || null,
                 );
                 setError(t("friends.friend_request_sent", { name: pendingSend.displayName }));
             } else if (verifyModal.type === "accept" && pendingAccept) {
+                if (pendingAccept.identityChanged) {
+                    await trustChangedIdentity(ownerUserId, pendingAccept.senderIdentity);
+                } else {
+                    await markIdentityVerified(ownerUserId, pendingAccept.userId);
+                }
+
                 const sodium = (await import("libsodium-wrappers-sumo")).default;
                 await sodium.ready;
 
                 // Post reply handshake message
                 await api.postHandshakeMessage(pendingAccept.requestId, {
-                    type: "handshake-v1",
-                    sender_identity_version: 1,
+                    type: pendingAccept.protocolType,
+                    sender_identity_version: pendingAccept.senderIdentityVersion,
                     sender_ephemeral_public_key_b64: pendingAccept.replyEphemeralPubB64,
                     payload_cipher: pendingAccept.replyCipher,
                     signature_b64: pendingAccept.replySignatureB64,
@@ -149,7 +190,7 @@ function FriendsContent() {
             setPendingSend(null);
             setVerifyLoading(false);
         }
-    }, [verifyModal, pendingSend, pendingAccept, loadData, t]);
+    }, [verifyModal, pendingSend, pendingAccept, loadData, t, ownerUserId]);
 
     // ── Accept (Phase 1: compute shared secret, show verification) ─────
 
@@ -165,12 +206,14 @@ function FriendsContent() {
             if (!incomingMsg || state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Missing handshake data or master key");
             }
+            const masterKey = state.masterKey;
 
             const {
                 performReceiverKeyAgreement,
                 generateEphemeralKeyPair,
                 encryptWithSharedSecret,
                 storeSharedSecret,
+                signHandshakeTranscript,
             } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
@@ -183,7 +226,7 @@ function FriendsContent() {
             // secrets break.
             const myIdentity = await api.getCryptoIdentity();
             const identity = await resolveIdentityFromWrapped(
-                state.masterKey,
+                masterKey,
                 myIdentity.private_keys_wrapped_by_master,
             );
             const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
@@ -192,23 +235,50 @@ function FriendsContent() {
             // Get sender's identity public keys
             const senderIdentity = await api.getUserIdentity(fromUserId);
             const h = incomingMsg.handshake_message;
+            const isV2 = h.type === "handshake-v2";
 
-            // If the sender claimed one of our prekeys, fetch its private half from the
-            // append-only server store so we can mirror the X3DH quadruple DH. Missing
-            // (e.g. generated on another device that never uploaded it) → fall back to
-            // the legacy single DH.
-            let prekeyPrivateKey: Uint8Array | undefined;
-            if (h.recipient_prekey_id != null) {
+            // Fetch and unwrap every prekey private key the sender used. A missing
+            // private half is a hard error: silently falling back would derive a
+            // different secret from the sender (and hide a downgrade attempt).
+            const fetchPrekeyPrivate = async (
+                prekeyId: number | null | undefined,
+            ): Promise<Uint8Array | undefined> => {
+                if (prekeyId == null) return undefined;
                 try {
-                    const wrapped = await api.getPrekeyPrivateKey(h.recipient_prekey_id);
-                    prekeyPrivateKey = await unwrapPrekeyPrivateKey(state.masterKey, wrapped);
+                    const wrapped = await api.getPrekeyPrivateKey(prekeyId);
+                    return await unwrapPrekeyPrivateKey(masterKey, wrapped);
                 } catch (err) {
-                    console.warn(
-                        `Prekey ${h.recipient_prekey_id} was claimed but its private key could not be fetched; falling back to identity-key DH.`,
-                        err,
+                    console.error(`Prekey ${prekeyId} could not be unwrapped`, err);
+                    throw new Error(
+                        `無法取得 prekey ${prekeyId} 的私鑰；為避免降級成較弱的握手，已中止。`,
                     );
                 }
+            };
+
+            if (isV2 && h.recipient_prekey_id == null) {
+                throw new Error("handshake-v2 is missing the signed-prekey id");
             }
+
+            const signedPrekeyPrivateKey = await fetchPrekeyPrivate(h.recipient_prekey_id);
+            const oneTimePrekeyPrivateKey = await fetchPrekeyPrivate(
+                h.recipient_one_time_prekey_id,
+            );
+
+            if (isV2 && !signedPrekeyPrivateKey) {
+                throw new Error("handshake-v2 requires the signed prekey private key");
+            }
+
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+            const context = isV2
+                ? {
+                    protocol: "tripper-x3dh-v2" as const,
+                    initiatorSigningPublicKeyB64: senderIdentity.signing_public_key_b64,
+                    recipientSigningPublicKeyB64: mySigningPkB64,
+                    recipientSignedPrekeyId: h.recipient_prekey_id ?? null,
+                    recipientOneTimePrekeyId: h.recipient_one_time_prekey_id ?? null,
+                    payloadCipher: h.payload_cipher,
+                }
+                : undefined;
 
             // Perform receiver-side key agreement: derive shared secret
             const sharedSecret = await performReceiverKeyAgreement(
@@ -217,15 +287,47 @@ function FriendsContent() {
                 h.signature_b64,
                 senderIdentity.signing_public_key_b64,
                 senderIdentity.key_agreement_public_key_b64,
-                prekeyPrivateKey,
+                signedPrekeyPrivateKey,
+                oneTimePrekeyPrivateKey,
+                context,
             );
 
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            // Local TOFU: compare the sender's long-lived keys with the pin from
+            // the first time this device saw them. This runs after the handshake
+            // signature is verified, so we never pin an identity that did not
+            // authenticate the handshake. A mismatch is not fatal yet — the new
+            // safety code is still shown for out-of-band verification, but the pin
+            // is only overwritten after the user confirms it.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+
+            let identityChanged = false;
+            let oldFingerprint: string | undefined;
+            let newFingerprint: string | undefined;
+            try {
+                await pinOrVerifyIdentity(ownerUserId, senderIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    identityChanged = true;
+                    oldFingerprint = await fingerprintPin(err.pinned);
+                    newFingerprint = await fingerprintIdentity(err.current);
+                } else {
+                    throw err;
+                }
+            }
+
             // Store shared secret locally AND upload wrapped copy to server
-            await storeSharedSecret(fromUserId, sharedSecret, state.masterKey);
+            await storeSharedSecret(fromUserId, sharedSecret, masterKey);
 
             // Compute verification words
-            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
-
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 senderIdentity.signing_public_key_b64,
@@ -237,7 +339,7 @@ function FriendsContent() {
 
             // Encrypt a reply greeting with the shared secret to prove possession
             const replyGreeting = JSON.stringify({
-                type: "handshake-v1",
+                type: isV2 ? "handshake-v2" : "handshake-v1",
                 timestamp: Date.now(),
             });
             const replyCipher = await encryptWithSharedSecret(
@@ -245,24 +347,39 @@ function FriendsContent() {
                 sodium.from_string(replyGreeting),
             );
 
-            // Sign our reply ephemeral public key with our Ed25519 signing key
             const replyEphemeralPubB64 = sodium.to_base64(
                 replyEphemeral.publicKey,
                 sodium.base64_variants.ORIGINAL,
             );
-            const replySignature = sodium.crypto_sign_detached(
-                replyEphemeral.publicKey,
-                signingPrivateKey,
-            );
-            const replySignatureB64 = sodium.to_base64(
-                replySignature,
-                sodium.base64_variants.ORIGINAL,
-            );
+
+            let replySignatureB64: string;
+            if (isV2) {
+                const replyContext = {
+                    protocol: "tripper-x3dh-v2" as const,
+                    initiatorSigningPublicKeyB64: mySigningPkB64,
+                    recipientSigningPublicKeyB64: senderIdentity.signing_public_key_b64,
+                    recipientSignedPrekeyId: null,
+                    recipientOneTimePrekeyId: null,
+                };
+                replySignatureB64 = await signHandshakeTranscript(
+                    signingPrivateKey,
+                    replyContext,
+                    replyEphemeral.publicKey,
+                    replyCipher,
+                );
+            } else {
+                const replySignature = sodium.crypto_sign_detached(
+                    replyEphemeral.publicKey,
+                    signingPrivateKey,
+                );
+                replySignatureB64 = sodium.to_base64(
+                    replySignature,
+                    sodium.base64_variants.ORIGINAL,
+                );
+            }
 
             // Store pending accept data and show verification modal
-            const displayName = incomingMsg.handshake_message.type === "handshake-v1"
-                ? senderIdentity.display_name || "User"
-                : "User";
+            const displayName = senderIdentity.display_name || "User";
             setPendingAccept({
                 requestId,
                 userId: fromUserId,
@@ -270,19 +387,26 @@ function FriendsContent() {
                 replyEphemeralPubB64,
                 replyCipher,
                 replySignatureB64,
+                protocolType: h.type,
+                senderIdentityVersion: myIdentity.identity_version,
+                identityChanged,
+                senderIdentity,
             });
             setVerifyModal({
                 type: "accept",
                 userId: fromUserId,
                 displayName,
                 words,
+                identityChanged,
+                oldFingerprint,
+                newFingerprint,
             });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to compute shared secret");
         } finally {
             setAcceptingId(null);
         }
-    }, [state]);
+    }, [state, ownerUserId]);
 
     // ── Send Friend Request (Phase 1: compute, show verification) ──────
 
@@ -290,63 +414,149 @@ function FriendsContent() {
         setAddingFriend(userId);
         setError(null);
         try {
-            // Claim one of the recipient's one-time prekeys. This atomically marks it
-            // as used on the server so it is never handed out twice.
-            // If the recipient has no prekeys left we fall back to the legacy single-DH
-            // handshake (no forward secrecy on their side, but still functional).
-            let recipientPrekeyPublicKeyB64: string | undefined;
-            let recipientPrekeyId: number | undefined;
-            let recipientIdentity;
-            try {
-                const claimed = await api.claimPrekey(userId);
-                recipientIdentity = claimed;
-                if (claimed.one_time_prekey?.public_key_b64) {
-                    recipientPrekeyPublicKeyB64 = claimed.one_time_prekey.public_key_b64;
-                    recipientPrekeyId = claimed.one_time_prekey.prekey_id;
-                }
-            } catch {
-                // No prekeys available (or claim failed) → fall back to identity-key DH
-                recipientIdentity = await api.getUserIdentity(userId);
-            }
-
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
             const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
-            const { toBase64 } = await import("@/lib/crypto/utils");
+            const { verifyPrekeySignature } = await import("@/lib/crypto/prekeys");
+            const { toBase64, fromBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required for key agreement");
+            }
+            const masterKey = state.masterKey;
+
+            // Claim the recipient's signed-prekey slot. If this fails we abort.
+            // Silently falling back to the legacy single-DH handshake would let a
+            // server force a weaker protocol by withholding prekeys.
+            let recipientIdentity: import("@/lib/api").ClaimPrekeyResponse | undefined;
+            let signedPrekey: import("@/lib/api").Prekey | undefined;
+            try {
+                const claimed = await api.claimPrekey(userId);
+                if (!claimed.one_time_prekey?.public_key_b64) {
+                    throw new Error("Recipient has no available prekey");
+                }
+                recipientIdentity = claimed;
+                signedPrekey = claimed.one_time_prekey;
+            } catch (err) {
+                console.error("Failed to claim a signed prekey", err);
+                throw new Error(
+                    "對方目前沒有可用的 prekey，無法建立安全連線。請對方重新登入以補充 prekey 後再試。",
+                );
+            }
+            if (!recipientIdentity || !signedPrekey) {
+                throw new Error("Failed to obtain the recipient's signed prekey");
+            }
+
+            // Optionally claim a second, distinct prekey for the one-time slot.
+            // handshake-v2 allows this slot to be absent (3-DH variant).
+            let oneTimePrekey: import("@/lib/api").Prekey | undefined;
+            try {
+                const claimed = await api.claimPrekey(userId);
+                const candidate = claimed.one_time_prekey;
+                if (
+                    candidate?.public_key_b64 &&
+                    candidate.prekey_id !== signedPrekey.prekey_id
+                ) {
+                    oneTimePrekey = candidate;
+                }
+            } catch {
+                // Optional slot unavailable; continue with the signed prekey only.
+            }
+
+            // Verify every prekey signature against the recipient's identity key.
+            // Without this a malicious server can swap the agreement key + prekey
+            // and derive the shared secret itself.
+            const recipientSigningPk = fromBase64(recipientIdentity.signing_public_key_b64);
+            const signedPrekeyOk = await verifyPrekeySignature(
+                recipientSigningPk,
+                fromBase64(signedPrekey.public_key_b64),
+                signedPrekey.signature_b64,
+            );
+            if (!signedPrekeyOk) {
+                throw new Error(
+                    "Prekey signature verification failed; aborting to avoid a key-substitution attack.",
+                );
+            }
+            if (oneTimePrekey) {
+                const oneTimeOk = await verifyPrekeySignature(
+                    recipientSigningPk,
+                    fromBase64(oneTimePrekey.public_key_b64),
+                    oneTimePrekey.signature_b64,
+                );
+                if (!oneTimeOk) {
+                    throw new Error(
+                        "One-time prekey signature verification failed; aborting to avoid a key-substitution attack.",
+                    );
+                }
+            }
+
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            // Local TOFU: detect a server-side identity-key substitution after the
+            // first time this device saw the recipient. On mismatch we still
+            // derive the new safety code for out-of-band verification, but the pin
+            // is only updated after the user confirms it. The check runs after the
+            // prekey signatures pass, so we never pin an identity whose keys did
+            // not authenticate the prekey bundle.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+
+            let identityChanged = false;
+            let oldFingerprint: string | undefined;
+            let newFingerprint: string | undefined;
+            try {
+                await pinOrVerifyIdentity(ownerUserId, recipientIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    identityChanged = true;
+                    oldFingerprint = await fingerprintPin(err.pinned);
+                    newFingerprint = await fingerprintIdentity(err.current);
+                } else {
+                    throw err;
+                }
             }
 
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
             // Must NOT be re-derived from the master key (see identity.ts).
             const myIdentity = await api.getCryptoIdentity();
             const identity = await resolveIdentityFromWrapped(
-                state.masterKey,
+                masterKey,
                 myIdentity.private_keys_wrapped_by_master,
             );
             const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
             const signingPrivateKey = identity.signingKey.privateKey;
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
-            // X3DH key agreement. When a prekey was claimed this performs the full
-            // quadruple DH; otherwise it degrades to the legacy single DH.
+            const context = {
+                protocol: "tripper-x3dh-v2" as const,
+                initiatorSigningPublicKeyB64: mySigningPkB64,
+                recipientSigningPublicKeyB64: recipientIdentity.signing_public_key_b64,
+                recipientSignedPrekeyId: signedPrekey.prekey_id,
+                recipientOneTimePrekeyId: oneTimePrekey?.prekey_id ?? null,
+            };
+
+            // handshake-v2: DH1/DH3 use the signed-prekey slot, DH4 (optional)
+            // uses a distinct one-time prekey. The KDF also binds both identities.
             const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
                 await performSenderKeyAgreement(
                     keyAgreementPrivateKey,
                     signingPrivateKey,
                     recipientIdentity.key_agreement_public_key_b64,
-                    recipientPrekeyPublicKeyB64,
+                    signedPrekey.public_key_b64,
+                    oneTimePrekey?.public_key_b64,
+                    context,
                 );
 
             // Store shared secret locally AND upload wrapped copy to server
-            await storeSharedSecret(userId, sharedSecret, state.masterKey);
+            await storeSharedSecret(userId, sharedSecret, masterKey);
 
             // Compute verification words
-            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
-
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 recipientIdentity.signing_public_key_b64,
@@ -357,15 +567,14 @@ function FriendsContent() {
             const payload: import("@/lib/api").CreateFriendRequestRequest = {
                 to_user_id: userId,
                 using_prekey: {
-                    // Real claimed prekey id, or 1 as a legacy placeholder when none was available
-                    prekey_id: recipientPrekeyId ?? 1,
+                    prekey_id: signedPrekey.prekey_id,
                     recipient_identity_version: recipientIdentity.identity_version,
                 },
                 handshake_message: {
-                    type: "handshake-v1",
-                    sender_identity_version: 1,
-                    // Tells the receiver which of THEIR prekeys to use for the DH
-                    recipient_prekey_id: recipientPrekeyId ?? null,
+                    type: "handshake-v2",
+                    sender_identity_version: myIdentity.identity_version,
+                    recipient_prekey_id: signedPrekey.prekey_id,
+                    recipient_one_time_prekey_id: oneTimePrekey?.prekey_id ?? null,
                     sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
                     payload_cipher: payloadCipher,
                     signature_b64: signatureB64,
@@ -376,23 +585,34 @@ function FriendsContent() {
             const user = searchResults?.find((u) => u.user_id === userId);
             const displayName = user?.display_name || recipientIdentity.signing_public_key_b64.slice(0, 8);
 
-            setPendingSend({ userId, displayName, payload });
-            setVerifyModal({ type: "send", userId, displayName, words });
+            setPendingSend({
+                userId,
+                displayName,
+                payload,
+                identityChanged,
+                recipientIdentity,
+            });
+            setVerifyModal({
+                type: "send",
+                userId,
+                displayName,
+                words,
+                identityChanged,
+                oldFingerprint,
+                newFingerprint,
+            });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to send friend request");
         } finally {
             setAddingFriend(null);
         }
-    }, [state, searchResults]);
+    }, [state, ownerUserId, searchResults]);
 
     // ── View Security Code (for existing friends) ─────────────────────
 
     const handleShowSecurityCode = useCallback(async (userId: string, displayName: string) => {
         setError(null);
         try {
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
             const { loadSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
@@ -413,46 +633,57 @@ function FriendsContent() {
             // Get friend's identity from server
             const friendIdentity = await api.getUserIdentity(userId);
 
-            // Try to load stored shared secret (may not exist for old friendships)
-            const sharedSecret = await loadSharedSecret(userId, state.masterKey);
-
-            let words: string[];
-            if (sharedSecret) {
-                // Full verification with shared secret (new friendships)
-                words = await computeVerificationWords(
-                    mySigningPkB64,
-                    friendIdentity.signing_public_key_b64,
-                    sharedSecret,
-                );
-            } else {
-                // Fallback: only use identity keys (old friendships)
-                // Hash = SHA256(sort(my_pk, their_pk)), still detects key tampering
-                const { fromBase64 } = await import("@/lib/crypto/utils");
-                const myPk = fromBase64(mySigningPkB64);
-                const theirPk = fromBase64(friendIdentity.signing_public_key_b64);
-                // Simple byte comparison for deterministic ordering
-                const input = new Uint8Array(64);
-                const cmp = myPk[0] - theirPk[0] || myPk[1] - theirPk[1] || myPk[2] - theirPk[2];
-                if (cmp <= 0) {
-                    input.set(myPk, 0);
-                    input.set(theirPk, 32);
-                } else {
-                    input.set(theirPk, 0);
-                    input.set(myPk, 32);
-                }
-                const hash = sodium.crypto_generichash(32, input, null);
-                const { WORD_LIST } = await import("@/lib/crypto/verifyFriend");
-                words = [];
-                for (let i = 0; i < 6; i++) {
-                    words.push(WORD_LIST[hash[i]]);
-                }
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
             }
+
+            // A changed identity makes the stored shared secret (and therefore
+            // the old safety code) invalid. Block the view instead of showing a
+            // code that cannot be meaningfully compared.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+            try {
+                await pinOrVerifyIdentity(ownerUserId, friendIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    const oldFp = await fingerprintPin(err.pinned);
+                    const newFp = await fingerprintIdentity(err.current);
+                    throw new Error(
+                        t("friends.identity_changed_view", {
+                            name: displayName,
+                            oldFingerprint: oldFp,
+                            newFingerprint: newFp,
+                        }),
+                    );
+                }
+                throw err;
+            }
+
+            // The safety code MUST include the shared secret. A public-keys-only
+            // fallback produces different words from the ones shown during the
+            // handshake, which is worse than showing no code at all.
+            const sharedSecret = await loadSharedSecret(userId, state.masterKey);
+            if (!sharedSecret) {
+                throw new Error(
+                    "此裝置沒有這位好友的 shared secret，無法顯示安全碼。請重新建立好友關係以重新產生。",
+                );
+            }
+
+            const words = await computeVerificationWords(
+                mySigningPkB64,
+                friendIdentity.signing_public_key_b64,
+                sharedSecret,
+            );
 
             setVerifyModal({ type: "view", userId, displayName, words });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to compute security code");
         }
-    }, [state]);
+    }, [state, ownerUserId, t]);
 
     const handleReject = async (requestId: string) => {
         try {
@@ -725,6 +956,9 @@ function FriendsContent() {
                 words={verifyModal?.words || []}
                 loading={verifyLoading}
                 readonly={verifyModal?.type === "view"}
+                identityChanged={verifyModal?.identityChanged}
+                oldFingerprint={verifyModal?.oldFingerprint}
+                newFingerprint={verifyModal?.newFingerprint}
                 onConfirm={handleVerifyConfirm}
                 onCancel={handleVerifyCancel}
             />

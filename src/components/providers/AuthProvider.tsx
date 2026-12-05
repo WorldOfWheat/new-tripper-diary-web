@@ -1,7 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { api, getApiUrl, type AuthenticationCredentialJSON, type RegistrationCredentialJSON } from "@/lib/api";
+import { api, getApiUrl, type AuthenticationCredentialJSON, type OAuthProviderName, type RegistrationCredentialJSON } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import {
@@ -30,7 +30,7 @@ export type AuthState =
 
 export interface AuthContextValue {
     state: AuthState;
-    startOAuth: (provider: "google" | "github" | "keycloak") => void;
+    startOAuth: (provider: OAuthProviderName) => void;
     handleOAuthCallback: (provider: string, code: string, state?: string) => Promise<void>;
     loginWithPasskey: () => Promise<void>;
     registerPasskey: () => Promise<void>;
@@ -110,6 +110,13 @@ async function clearSession() {
         secureStorage.removeItem(IDB_MASTER_KEY),
         secureStorage.removeItem(IDB_MASTER_KEY_EXPIRY),
     ]);
+    // Decrypted entry text in the local search index must not outlive the session.
+    try {
+        const { clearSearchIndex } = await import("@/lib/searchIndex");
+        await clearSearchIndex();
+    } catch {
+        // Best-effort cleanup.
+    }
 }
 
 /**
@@ -329,7 +336,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     /* ---------- OAuth ---------- */
-    const startOAuth = useCallback(async (provider: "google" | "github" | "keycloak") => {
+    const startOAuth = useCallback(async (provider: OAuthProviderName) => {
         try {
             const providersRes = await api.getOAuthProviders();
             const target = providersRes.providers.find((p) => p.provider === provider);
@@ -347,7 +354,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setState({ stage: "loading" });
         try {
             const data = await api.oauthCallback({
-                provider: provider as "google" | "github" | "keycloak",
+                provider: provider as OAuthProviderName,
                 code,
                 redirect_uri: window.location.origin + "/auth/login",
                 state: state || "",

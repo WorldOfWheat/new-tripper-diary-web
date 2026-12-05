@@ -287,9 +287,24 @@ export default function DiaryViewPage() {
                             )}
                         </div>
 
-                        <h1 className="text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-6">
+                        <h1 className="text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-4">
                             {entry.title || "Untitled"}
                         </h1>
+
+                        {entry.tags && entry.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-2 mb-6">
+                                {entry.tags.map((tag) => (
+                                    <button
+                                        key={tag}
+                                        type="button"
+                                        onClick={() => router.push(`/diary?tag=${encodeURIComponent(tag)}`)}
+                                        className="inline-flex items-center rounded-full bg-purple-100 dark:bg-purple-900/40 px-3 py-1 text-sm text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-800 transition-colors"
+                                    >
+                                        #{tag}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
 
                         {decryptedContent !== null && decryptedContent.startsWith("⚠") && (
                             <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/30 rounded-2xl p-6 mb-6 flex items-start gap-4" role="alert">

@@ -10,6 +10,9 @@ interface VerifyFriendModalProps {
     words: string[];
     loading: boolean;
     readonly?: boolean;
+    identityChanged?: boolean;
+    oldFingerprint?: string;
+    newFingerprint?: string;
     onConfirm: () => void;
     onCancel: () => void;
 }
@@ -20,6 +23,9 @@ export function VerifyFriendModal({
     words,
     loading,
     readonly = false,
+    identityChanged = false,
+    oldFingerprint,
+    newFingerprint,
     onConfirm,
     onCancel,
 }: VerifyFriendModalProps) {
@@ -35,14 +41,22 @@ export function VerifyFriendModal({
                     <div className="flex items-center gap-2">
                         <Shield className="h-5 w-5 text-purple-500" />
                         <h2 className="text-lg font-bold psychedelic-text">
-                            {readonly ? t("friends.verify_title_view") : t("friends.verify_title")}
+                            {identityChanged
+                                ? t("friends.identity_changed_title")
+                                : readonly
+                                    ? t("friends.verify_title_view")
+                                    : t("friends.verify_title")}
                         </h2>
                     </div>
                 </div>
 
                 {/* Content */}
                 <div className="p-5 space-y-4">
-                    {readonly ? (
+                    {identityChanged ? (
+                        <p className="text-sm text-zinc-600 dark:text-zinc-400">
+                            {t("friends.identity_changed_desc", { name: displayName })}
+                        </p>
+                    ) : readonly ? (
                         <p className="text-sm text-zinc-600 dark:text-zinc-400">
                             {t("friends.verify_readonly_desc", { name: displayName })}
                         </p>
@@ -50,6 +64,17 @@ export function VerifyFriendModal({
                         <p className="text-sm text-zinc-600 dark:text-zinc-400">
                             {t("friends.verify_desc", { name: displayName })}
                         </p>
+                    )}
+
+                    {identityChanged && (
+                        <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/30 rounded-xl p-3 space-y-1">
+                            <div className="text-xs font-mono text-red-700 dark:text-red-400 break-all">
+                                {t("friends.identity_changed_old")}: {oldFingerprint || "—"}
+                            </div>
+                            <div className="text-xs font-mono text-red-700 dark:text-red-400 break-all">
+                                {t("friends.identity_changed_new")}: {newFingerprint || "—"}
+                            </div>
+                        </div>
                     )}
 
                     {/* Verification Words Display */}
@@ -71,9 +96,23 @@ export function VerifyFriendModal({
                         </div>
                     </div>
 
-                    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-xl p-3">
-                        <p className="text-xs text-amber-700 dark:text-amber-400">
-                            {t("friends.verify_warning")}
+                    <div
+                        className={
+                            identityChanged
+                                ? "bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/30 rounded-xl p-3"
+                                : "bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-xl p-3"
+                        }
+                    >
+                        <p
+                            className={
+                                identityChanged
+                                    ? "text-xs text-red-700 dark:text-red-400"
+                                    : "text-xs text-amber-700 dark:text-amber-400"
+                            }
+                        >
+                            {identityChanged
+                                ? t("friends.identity_changed_warning")
+                                : t("friends.verify_warning")}
                         </p>
                     </div>
                 </div>
@@ -83,7 +122,7 @@ export function VerifyFriendModal({
                     {readonly ? (
                         <Button
                             variant="primary"
-                            onClick={onCancel}
+                            onClick={onConfirm}
                             leftIcon={<Check className="h-4 w-4" />}
                         >
                             {t("friends.verify_done")}
@@ -104,7 +143,9 @@ export function VerifyFriendModal({
                                 loading={loading}
                                 leftIcon={<Check className="h-4 w-4" />}
                             >
-                                {t("friends.verify_confirm")}
+                                {identityChanged
+                                    ? t("friends.identity_changed_trust")
+                                    : t("friends.verify_confirm")}
                             </Button>
                         </>
                     )}

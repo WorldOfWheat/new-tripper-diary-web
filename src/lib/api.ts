@@ -156,8 +156,10 @@ export async function computeSha256Base64(bytes: Uint8Array): Promise<string> {
 // ---------------------------------------------------------------------------
 
 // Auth
+export type OAuthProviderName = 'google' | 'github' | 'oidc';
+
 export interface OAuthProvider {
-  provider: 'google' | 'github' | 'keycloak';
+  provider: OAuthProviderName;
   auth_url: string;
 }
 
@@ -167,7 +169,7 @@ export interface OAuthProvidersResponse {
 }
 
 export interface OAuthCallbackRequest {
-  provider: 'google' | 'github' | 'keycloak';
+  provider: OAuthProviderName;
   code: string;
   redirect_uri: string;
   state: string;

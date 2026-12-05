@@ -143,18 +143,17 @@ function LoginContent() {
                         ) : (
                             <>
                                 {providers.map((provider) => {
-                                    const isKeycloak = provider.provider === "keycloak";
+                                    const isOidc = provider.provider === "oidc";
                                     return (
                                         <Button
                                             key={provider.provider}
                                             variant="secondary"
                                             size="lg"
                                             onClick={() => startOAuth(provider.provider)}
-                                            className={isKeycloak
+                                            className={isOidc
                                                 ? "w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
-                                                : "w-full bg-white text-zinc-800 hover:bg-white/90"
-                                            }
-                                            leftIcon={isKeycloak ? <KeyRound className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
+                                                : "w-full bg-white text-zinc-800 hover:bg-white/90"}
+                                            leftIcon={isOidc ? <KeyRound className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
                                         >
                                             {t(`auth.login.oauth.${provider.provider}`)}
                                         </Button>

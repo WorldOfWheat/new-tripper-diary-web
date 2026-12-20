@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash, Database, Eye, LogIn } from "lucide-react";
+import { Shield, Trash2, Key, Search, RefreshCw, ChevronLeft, Users, ScrollText, MessageCircle, ExternalLink, Globe, Trash, Database, Eye, LogIn } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";

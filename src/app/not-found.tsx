@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Home, Compass } from "lucide-react";
+import { Home, Compass } from "@/components/ui/icons";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 

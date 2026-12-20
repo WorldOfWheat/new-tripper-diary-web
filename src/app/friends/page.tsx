@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "lucide-react";
+import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";

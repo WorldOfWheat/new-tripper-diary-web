@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, AlertTriangle, X } from "lucide-react";
+import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, AlertTriangle, X } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";

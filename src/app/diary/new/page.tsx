@@ -2,7 +2,7 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "lucide-react";
+import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "@/components/ui/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";

@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useRef, useCallback, useMemo } from "react";
-import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from "lucide-react";
+import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from "@/components/ui/icons";
 import { Button } from "@/components/ui/Button";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { useTranslation } from "@/lib/i18n";

@@ -1,6 +1,6 @@
 "use client";
 
-import { Shield, Check, X } from "lucide-react";
+import { Shield, Check, X } from "@/components/ui/icons";
 import { Button } from "@/components/ui/Button";
 import { useTranslation } from "@/lib/i18n";
 

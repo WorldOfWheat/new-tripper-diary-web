@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield, Languages } from "lucide-react";
+import { Menu, X, Moon, Sun, LogOut, BookOpen, Users, Home, Info, HelpCircle, Globe, UserCheck, Shield, Languages } from "@/components/ui/icons";
 import { useTheme } from "next-themes";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation, setLocale } from "@/lib/i18n";

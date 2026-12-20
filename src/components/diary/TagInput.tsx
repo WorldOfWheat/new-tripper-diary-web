@@ -1,7 +1,7 @@
 "use client";
 
 import { useId, useState } from "react";
-import { Tag as TagIcon, X } from "lucide-react";
+import { Tag as TagIcon, X } from "@/components/ui/icons";
 import { useTranslation } from "@/lib/i18n";
 import { MAX_TAGS, addTag, removeTag } from "@/lib/tags";
 

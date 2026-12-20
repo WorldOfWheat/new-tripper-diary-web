@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Upload, Loader2, Tag as TagIcon } from "lucide-react";
+import { Plus, Search, Star, ArrowUpDown, BookOpen, AlertTriangle, Download, Upload, Loader2, Tag as TagIcon } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";

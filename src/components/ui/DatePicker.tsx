@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useState, useRef, useEffect, useCallback, useMemo, useId } from "react";
-import { ChevronLeft, ChevronRight, Calendar } from "lucide-react";
+import { ChevronLeft, ChevronRight, Calendar } from "@/components/ui/icons";
 import { getLocale, t } from "@/lib/i18n";
 
 interface DatePickerProps {

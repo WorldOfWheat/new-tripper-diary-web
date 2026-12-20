@@ -1,6 +1,6 @@
 "use client";
 
-import { Shield, Key, Share2, Layers, User, Mail } from "lucide-react";
+import { Shield, Key, Share2, Layers, User, Mail } from "@/components/ui/icons";
 import { useTranslation } from "@/lib/i18n";
 
 const FEATURES = [

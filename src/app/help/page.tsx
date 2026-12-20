@@ -1,6 +1,6 @@
 "use client";
 
-import { HelpCircle, BookOpen, Users, Shield, Share2, ArrowRight } from "lucide-react";
+import { HelpCircle, BookOpen, Users, Shield, Share2, ArrowRight } from "@/components/ui/icons";
 import { useTranslation } from "@/lib/i18n";
 
 export default function HelpPage() {

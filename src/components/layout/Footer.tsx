@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { Info, Mail, Code2 } from "lucide-react";
+import { Info, Mail, Code2 } from "@/components/ui/icons";
 import { useTranslation } from "@/lib/i18n";
 import { useSyncExternalStore } from "react";
 import type { RuntimeConfig } from "@/lib/api";

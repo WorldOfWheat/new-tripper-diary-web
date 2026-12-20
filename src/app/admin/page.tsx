@@ -301,7 +301,7 @@ export default function AdminPage() {
 
     if (state.stage === "loading") {
         return (
-            <div className="flex flex-1 items-center justify-center min-h-screen">
+            <div data-testid="admin-loading" className="flex flex-1 items-center justify-center min-h-screen">
                 <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
             </div>
         );
@@ -309,7 +309,7 @@ export default function AdminPage() {
 
     if (state.stage === "authenticated" && isAdmin === false) {
         return (
-            <div id="main-content" className="min-h-screen">
+            <div id="main-content" data-testid="admin-access-denied" className="min-h-screen">
                 <div className="psychedelic-bg text-white py-12">
                     <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                         <h1 className="text-3xl font-bold">{t("admin.title")}</h1>
@@ -319,7 +319,7 @@ export default function AdminPage() {
                     <Shield className="h-16 w-16 text-red-400 mx-auto mb-4" />
                     <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 mb-2">{t("admin.access_denied")}</h2>
                     <p className="text-zinc-500 dark:text-zinc-400">{t("admin.no_privileges")}</p>
-                    <Button variant="outline" className="mt-6" onClick={() => router.push("/")}>
+                    <Button variant="outline" data-testid="admin-go-home-button" className="mt-6" onClick={() => router.push("/")}>
                         <ChevronLeft className="h-4 w-4 mr-1" /> {t("admin.go_home")}
                     </Button>
                 </div>
@@ -333,7 +333,7 @@ export default function AdminPage() {
     );
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="admin-page" className="min-h-screen">
             <div className="bg-gradient-to-r from-red-600 via-purple-600 to-blue-600 text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center gap-3 mb-4">
@@ -349,6 +349,7 @@ export default function AdminPage() {
                 <div className="flex gap-1 bg-zinc-100 dark:bg-zinc-800 rounded-xl p-1">
                     <button
                         onClick={() => setActiveTab("users")}
+                        data-testid="admin-tab-users"
                         className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "users"
                             ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
                             : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
@@ -359,6 +360,7 @@ export default function AdminPage() {
                     </button>
                     <button
                         onClick={() => setActiveTab("audit-log")}
+                        data-testid="admin-tab-audit-log"
                         className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "audit-log"
                             ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
                             : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
@@ -369,6 +371,7 @@ export default function AdminPage() {
                     </button>
                     <button
                         onClick={() => setActiveTab("telegram")}
+                        data-testid="admin-tab-telegram"
                         className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "telegram"
                             ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
                             : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
@@ -379,6 +382,7 @@ export default function AdminPage() {
                     </button>
                     <button
                         onClick={() => setActiveTab("s3-cleanup")}
+                        data-testid="admin-tab-s3-cleanup"
                         className={`flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium transition-all ${activeTab === "s3-cleanup"
                             ? "bg-white dark:bg-zinc-700 text-zinc-900 dark:text-zinc-100 shadow-sm"
                             : "text-zinc-500 dark:text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-300"
@@ -392,7 +396,7 @@ export default function AdminPage() {
 
             <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
                 {error && (
-                    <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
+                    <div data-testid="admin-error" className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300">
                         {error}
                     </div>
                 )}
@@ -406,13 +410,14 @@ export default function AdminPage() {
                                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
                                 <input
                                     type="text"
+                                    data-testid="admin-users-search-input"
                                     value={searchQuery}
                                     onChange={(e) => setSearchQuery(e.target.value)}
                                     placeholder={t("admin.search_placeholder")}
                                     className="w-full pl-10 pr-4 py-3 bg-white dark:bg-zinc-900 border border-red-200 dark:border-red-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 text-zinc-900 dark:text-zinc-100"
                                 />
                             </div>
-                            <Button variant="outline" size="sm" onClick={loadUsers} leftIcon={<RefreshCw className="h-4 w-4" />}>
+                            <Button variant="outline" size="sm" data-testid="admin-users-refresh-button" onClick={loadUsers} leftIcon={<RefreshCw className="h-4 w-4" />}>
                                 {t("admin.refresh")}
                             </Button>
                         </div>
@@ -446,17 +451,17 @@ export default function AdminPage() {
 
                         {/* Users table */}
                         {loading ? (
-                            <div className="flex justify-center py-12">
+                            <div data-testid="admin-users-loading" className="flex justify-center py-12">
                                 <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                             </div>
                         ) : filteredUsers.length === 0 ? (
-                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                            <div data-testid="admin-users-empty-state" className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                                 <Users className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                                 <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.users_empty")}</p>
                             </div>
                         ) : (
                             <div className="overflow-x-auto">
-                                <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
+                                <table data-testid="admin-users-table" className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
                                     <thead>
                                         <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.th.name")}</th>
@@ -470,7 +475,7 @@ export default function AdminPage() {
                                     </thead>
                                     <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
                                         {filteredUsers.map((user) => (
-                                            <tr key={user.user_id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
+                                            <tr key={user.user_id} data-testid={`admin-user-row-${user.user_id}`} className="hover:bg-zinc-50 dark:hover:bg-zinc-800/30 transition-colors">
                                                 <td className="px-4 py-3">
                                                     <div className="flex items-center gap-3">
                                                         <div className="h-8 w-8 rounded-full psychedelic-bg flex items-center justify-center text-white font-bold text-sm">
@@ -516,6 +521,7 @@ export default function AdminPage() {
                                                 <td className="px-4 py-3 text-right flex items-center justify-end gap-1">
                                                     <button
                                                         onClick={() => handleViewLoginRecords(user)}
+                                                        data-testid={`admin-user-logins-button-${user.user_id}`}
                                                         className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/20 transition-colors"
                                                         title={t("admin.logins")}
                                                     >
@@ -524,6 +530,7 @@ export default function AdminPage() {
                                                     </button>
                                                     <button
                                                         onClick={() => handleViewEntries(user)}
+                                                        data-testid={`admin-user-entries-button-${user.user_id}`}
                                                         className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-zinc-500 dark:text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
                                                         title={t("admin.entries")}
                                                     >
@@ -532,6 +539,7 @@ export default function AdminPage() {
                                                     </button>
                                                     <button
                                                         onClick={() => setDeleteUserConfirm(user.user_id)}
+                                                        data-testid={`admin-user-delete-button-${user.user_id}`}
                                                         disabled={actionLoading === user.user_id}
                                                         className="p-2 rounded-lg text-zinc-400 hover:text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30"
                                                         title={t("admin.delete")}
@@ -550,7 +558,7 @@ export default function AdminPage() {
 
                 {/* ── Audit Log Tab ── */}
                 {activeTab === "audit-log" && (
-                    <div>
+                    <div data-testid="admin-audit-log-panel">
                         <div className="flex items-center justify-between mb-4">
                             <div className="flex items-center gap-2">
                                 <ScrollText className="h-5 w-5 text-zinc-500" />
@@ -564,6 +572,7 @@ export default function AdminPage() {
                             <Button
                                 variant="outline"
                                 size="sm"
+                                data-testid="admin-audit-log-refresh-button"
                                 onClick={loadAuditLog}
                                 leftIcon={<RefreshCw className="h-4 w-4" />}
                                 loading={auditLoading}
@@ -573,11 +582,11 @@ export default function AdminPage() {
                         </div>
 
                         {auditLoading ? (
-                            <div className="flex justify-center py-12">
+                            <div data-testid="admin-audit-log-loading" className="flex justify-center py-12">
                                 <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                             </div>
                         ) : auditEntries.length === 0 ? (
-                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                            <div data-testid="admin-audit-log-empty-state" className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                                 <ScrollText className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                                 <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.audit.empty")}</p>
                                 <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">{t("admin.audit.configure_hint")}</p>
@@ -585,7 +594,7 @@ export default function AdminPage() {
                         ) : (
                             <div className="bg-white dark:bg-zinc-900 rounded-xl overflow-hidden border border-zinc-200 dark:border-zinc-800 shadow-sm">
                                 <div className="overflow-x-auto max-h-[65vh] overflow-y-auto">
-                                    <table className="w-full text-sm">
+                                    <table data-testid="admin-audit-log-table" className="w-full text-sm">
                                         <thead className="bg-zinc-50 dark:bg-zinc-800/50 sticky top-0">
                                             <tr className="border-b border-zinc-200 dark:border-zinc-700">
                                                 <th className="text-left px-4 py-3 font-semibold text-zinc-600 dark:text-zinc-400 whitespace-nowrap">{t("admin.audit.th.time")}</th>
@@ -692,7 +701,7 @@ export default function AdminPage() {
 
                 {/* ── Telegram Tab ── */}
                 {activeTab === "telegram" && (
-                    <div>
+                    <div data-testid="admin-telegram-panel">
                         <div className="flex items-center justify-between mb-4">
                             <div className="flex items-center gap-2">
                                 <MessageCircle className="h-5 w-5 text-zinc-500" />
@@ -701,6 +710,7 @@ export default function AdminPage() {
                             <Button
                                 variant="outline"
                                 size="sm"
+                                data-testid="admin-telegram-refresh-button"
                                 onClick={loadWebhookStatus}
                                 leftIcon={<RefreshCw className="h-4 w-4" />}
                                 loading={webhookLoading}
@@ -716,14 +726,14 @@ export default function AdminPage() {
                             </div>
                         ) : webhookStatus === null ? (
                             <div className="flex justify-center py-8">
-                                <Button variant="secondary" onClick={loadWebhookStatus}>
+                                <Button variant="secondary" data-testid="admin-telegram-load-status-button" onClick={loadWebhookStatus}>
                                     {t("admin.telegram.load_status")}
                                 </Button>
                             </div>
                         ) : (
                             <div className="space-y-6">
                                 {/* Status card */}
-                                <div className={`rounded-xl p-5 border ${webhookStatus.configured
+                                <div data-testid="admin-webhook-status" className={`rounded-xl p-5 border ${webhookStatus.configured
                                     ? "bg-green-50 dark:bg-green-900/10 border-green-200 dark:border-green-800"
                                     : "bg-amber-50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-800"
                                     }`}>
@@ -750,6 +760,7 @@ export default function AdminPage() {
                                     <div className="flex gap-2">
                                         <input
                                             type="text"
+                                            data-testid="admin-webhook-url-input"
                                             value={webhookUrl}
                                             onChange={(e) => setWebhookUrl(e.target.value)}
                                             placeholder={defaultWebhookUrl}
@@ -758,6 +769,7 @@ export default function AdminPage() {
                                         <Button
                                             variant="primary"
                                             size="sm"
+                                            data-testid="admin-webhook-set-button"
                                             onClick={handleSetWebhook}
                                             loading={webhookSetting}
                                             disabled={webhookSetting || !webhookUrl}
@@ -773,6 +785,7 @@ export default function AdminPage() {
                                     <Button
                                         variant="outline"
                                         size="sm"
+                                        data-testid="admin-webhook-delete-button"
                                         onClick={handleDeleteWebhook}
                                         loading={webhookSetting}
                                         disabled={webhookSetting}
@@ -789,7 +802,7 @@ export default function AdminPage() {
 
                 {/* ── S3 Cleanup Tab ── */}
                 {activeTab === "s3-cleanup" && (
-                    <div>
+                    <div data-testid="admin-s3-panel">
                         <div className="flex items-center justify-between mb-4">
                             <div className="flex items-center gap-2">
                                 <Database className="h-5 w-5 text-zinc-500" />
@@ -803,6 +816,7 @@ export default function AdminPage() {
                                 <Button
                                     variant="outline"
                                     size="sm"
+                                    data-testid="admin-s3-scan-button"
                                     onClick={handleLoadS3Orphans}
                                     leftIcon={<Eye className="h-4 w-4" />}
                                     loading={s3OrphansLoading}
@@ -812,6 +826,7 @@ export default function AdminPage() {
                                 <Button
                                     variant="outline"
                                     size="sm"
+                                    data-testid="admin-s3-cleanup-button"
                                     onClick={handleCleanupS3Orphans}
                                     leftIcon={<Trash className="h-4 w-4" />}
                                     loading={s3CleanupLoading}
@@ -828,19 +843,19 @@ export default function AdminPage() {
                                 <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                             </div>
                         ) : s3CleanupResult ? (
-                            <div className="p-6 rounded-xl bg-green-50 dark:bg-green-900/10 border border-green-200 dark:border-green-800 text-center">
+                            <div data-testid="admin-s3-cleanup-result" className="p-6 rounded-xl bg-green-50 dark:bg-green-900/10 border border-green-200 dark:border-green-800 text-center">
                                 <Database className="h-12 w-12 text-green-500 mx-auto mb-3" />
                                 <p className="text-green-700 dark:text-green-300 font-medium">{s3CleanupResult}</p>
                             </div>
                         ) : s3Orphans.length === 0 ? (
-                            <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                            <div data-testid="admin-s3-empty-state" className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                                 <Database className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                                 <p className="text-zinc-500 dark:text-zinc-400 text-lg">{t("admin.s3.empty")}</p>
                                 <p className="text-sm text-zinc-400 dark:text-zinc-500 mt-1">{t("admin.s3.scan_hint")}</p>
                             </div>
                         ) : (
                             <div className="overflow-x-auto">
-                                <table className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
+                                <table data-testid="admin-s3-orphans-table" className="w-full bg-white dark:bg-zinc-900 rounded-xl overflow-hidden psychedelic-border">
                                     <thead>
                                         <tr className="border-b border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
                                             <th className="text-left px-4 py-3 text-sm font-semibold text-zinc-600 dark:text-zinc-400">{t("admin.s3.th.object_id")}</th>
@@ -894,6 +909,7 @@ export default function AdminPage() {
                     open={!!entriesUser}
                     onClose={() => { setEntriesUser(null); setEntriesStatus(null); }}
                     title={`${entriesUser.display_name}${t("admin.entries_title")}`}
+                    testId="admin-user-entries-modal"
                 >
                     {entriesLoading ? (
                         <div className="flex justify-center py-8">
@@ -939,6 +955,7 @@ export default function AdminPage() {
                                                 {entry.visibility === "public" && (
                                                     <button
                                                         onClick={() => setDeleteEntryConfirm(entry.entry_id)}
+                                                        data-testid={`admin-user-entry-delete-button-${entry.entry_id}`}
                                                         disabled={actionLoading === "entry:" + entry.entry_id}
                                                         className="p-1.5 rounded-lg text-zinc-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 disabled:opacity-30 transition-colors"
                                                         title={t("admin.entries.delete")}
@@ -964,6 +981,7 @@ export default function AdminPage() {
                 message={t("admin.entries_delete_confirm")}
                 confirmLabel={t("admin.entries.delete")}
                 loading={actionLoading?.startsWith("entry:")}
+                testId="admin-delete-entry-confirm-modal"
             />
 
             {loginRecordsUser && (
@@ -971,6 +989,7 @@ export default function AdminPage() {
                     open={!!loginRecordsUser}
                     onClose={() => setLoginRecordsUser(null)}
                     title={`${t("admin.login_records_title")} - ${loginRecordsUser.display_name}`}
+                    testId="admin-login-records-modal"
                 >
                     {loginRecordsLoading ? (
                         <div className="flex justify-center py-8">
@@ -1015,6 +1034,7 @@ export default function AdminPage() {
                 message={t("admin.delete_user_message")}
                 confirmLabel={t("admin.delete_user_confirm")}
                 loading={actionLoading === deleteUserConfirm}
+                testId="admin-delete-user-confirm-modal"
             />
         </div>
     );

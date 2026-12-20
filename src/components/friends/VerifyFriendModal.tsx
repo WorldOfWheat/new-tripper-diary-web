@@ -34,7 +34,7 @@ export function VerifyFriendModal({
     if (!open) return null;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
+        <div data-testid="verify-friend-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200">
             <div className="relative w-full max-w-lg mx-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl psychedelic-border">
                 {/* Header */}
                 <div className="flex items-center justify-between p-5 border-b border-purple-100 dark:border-purple-800/50">
@@ -83,6 +83,7 @@ export function VerifyFriendModal({
                             {words.map((word, index) => (
                                 <div
                                     key={index}
+                                    data-testid={`verify-friend-word-${index}`}
                                     className="flex items-center gap-2 bg-white dark:bg-zinc-800 rounded-lg px-3 py-2 border border-purple-200 dark:border-purple-700/50"
                                 >
                                     <span className="text-xs font-mono text-purple-400 dark:text-purple-500 w-4 text-right">
@@ -122,6 +123,7 @@ export function VerifyFriendModal({
                     {readonly ? (
                         <Button
                             variant="primary"
+                            data-testid="verify-friend-done-button"
                             onClick={onConfirm}
                             leftIcon={<Check className="h-4 w-4" />}
                         >
@@ -131,6 +133,7 @@ export function VerifyFriendModal({
                         <>
                             <Button
                                 variant="ghost"
+                                data-testid="verify-friend-cancel-button"
                                 onClick={onCancel}
                                 disabled={loading}
                                 leftIcon={<X className="h-4 w-4" />}
@@ -139,6 +142,7 @@ export function VerifyFriendModal({
                             </Button>
                             <Button
                                 variant="primary"
+                                data-testid="verify-friend-confirm-button"
                                 onClick={onConfirm}
                                 loading={loading}
                                 leftIcon={<Check className="h-4 w-4" />}

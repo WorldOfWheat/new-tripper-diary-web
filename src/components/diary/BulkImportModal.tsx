@@ -226,7 +226,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
     const errorCount = results.filter((r) => r.status === "error").length;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+        <div data-testid="bulk-import-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
             <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 max-w-lg w-full mx-4 shadow-2xl psychedelic-border max-h-[90vh] overflow-y-auto">
                 {/* Header */}
                 <div className="flex items-center justify-between mb-6">
@@ -238,6 +238,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                     </div>
                     <button
                         onClick={handleClose}
+                        data-testid="bulk-import-close-icon-button"
                         className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                         aria-label={t("common.close")}
                     >
@@ -248,6 +249,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                 {status === "select" && (
                     <div className="space-y-4">
                         <div
+                            data-testid="bulk-import-dropzone"
                             onDragOver={handleDragOver}
                             onDragLeave={handleDragLeave}
                             onDrop={handleDrop}
@@ -266,6 +268,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                             </p>
                             <input
                                 ref={fileInputRef}
+                                data-testid="bulk-import-file-input"
                                 type="file"
                                 multiple
                                 accept=".txt"
@@ -280,6 +283,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                             </label>
                             <input
                                 id="bulk-import-tags"
+                                data-testid="bulk-import-tags-input"
                                 type="text"
                                 value={tagsInput}
                                 onChange={(event) => setTagsInput(event.target.value)}
@@ -318,11 +322,12 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                         )}
 
                         <div className="flex justify-end gap-2">
-                            <Button variant="ghost" onClick={handleClose}>
+                            <Button variant="ghost" data-testid="bulk-import-cancel-button" onClick={handleClose}>
                                 {t("common.cancel")}
                             </Button>
                             <Button
                                 variant="primary"
+                                data-testid="bulk-import-start-button"
                                 onClick={startImport}
                                 disabled={files.length === 0 || importing}
                                 leftIcon={<Upload className="h-4 w-4" />}
@@ -398,10 +403,10 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                         )}
 
                         <div className="flex justify-end gap-2">
-                            <Button variant="ghost" onClick={handleClose}>
+                            <Button variant="ghost" data-testid="bulk-import-done-close-button" onClick={handleClose}>
                                 {t("common.close")}
                             </Button>
-                            <Button variant="secondary" onClick={handleReset}>
+                            <Button variant="secondary" data-testid="bulk-import-import-more-button" onClick={handleReset}>
                                 {t("diary.import.import_more")}
                             </Button>
                         </div>

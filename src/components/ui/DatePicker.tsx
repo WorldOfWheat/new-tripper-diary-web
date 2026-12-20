@@ -329,10 +329,11 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
     const displayDate = value ? formatDisplayDate(value, locale) : "";
 
     return (
-        <div ref={ref} className={`relative inline-block ${className}`}>
+        <div ref={ref} data-testid="date-picker" className={`relative inline-block ${className}`}>
             {/* Trigger button */}
             <button
                 ref={triggerRef}
+                data-testid="date-picker-trigger"
                 type="button"
                 onClick={() => setOpen(!open)}
                 aria-label={label ? `${label}, ${displayDate}` : `Date, ${displayDate}`}
@@ -358,6 +359,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                 <div
                     ref={calendarRef}
                     id={calendarId}
+                    data-testid="date-picker-dialog"
                     role="dialog"
                     aria-modal="true"
                     aria-label={t("diary.editor.date")}
@@ -370,6 +372,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                         <div className="flex items-center justify-between mb-3">
                             <button
                                 type="button"
+                                data-testid="date-picker-prev-month-button"
                                 onClick={prevMonth}
                                 className="p-1.5 rounded-lg text-zinc-500 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors focus:outline-none focus:ring-2 focus:ring-purple-400"
                                 aria-label={`Previous month, ${months[viewMonth === 0 ? 11 : viewMonth - 1]} ${viewMonth === 0 ? viewYear - 1 : viewYear}`}
@@ -386,6 +389,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                             </span>
                             <button
                                 type="button"
+                                data-testid="date-picker-next-month-button"
                                 onClick={nextMonth}
                                 className="p-1.5 rounded-lg text-zinc-500 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors focus:outline-none focus:ring-2 focus:ring-purple-400"
                                 aria-label={`Next month, ${months[viewMonth === 11 ? 0 : viewMonth + 1]} ${viewMonth === 11 ? viewYear + 1 : viewYear}`}
@@ -435,6 +439,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                                         else dayRefs.current.delete(day);
                                                     }}
                                                     type="button"
+                                                    data-testid={`date-picker-day-${dateStr}`}
                                                     tabIndex={isFocused ? 0 : -1}
                                                     onClick={() => handleSelect(day)}
                                                     onKeyDown={(e) => handleDayKeyDown(e, day)}
@@ -476,6 +481,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                         <div className="mt-3 pt-3 border-t border-purple-100 dark:border-purple-800/30 text-center">
                             <button
                                 type="button"
+                                data-testid="date-picker-today-button"
                                 onClick={handleToday}
                                 className="text-xs font-medium text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300 transition-colors px-3 py-1 rounded-lg hover:bg-purple-50 dark:hover:bg-purple-900/20 focus:outline-none focus:ring-2 focus:ring-purple-400"
                             >

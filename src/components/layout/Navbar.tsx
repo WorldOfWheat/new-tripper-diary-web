@@ -53,22 +53,25 @@ export function Navbar() {
         return pathname.startsWith(href);
     };
 
+    const linkTestId = (href: string) =>
+        `navbar-link-${href === "/" ? "home" : href.slice(1).replaceAll("/", "-")}`;
+
     const toggleTheme = () => {
         setTheme(theme === "dark" ? "light" : "dark");
     };
 
     return (
-        <header className="sticky top-0 z-40 border-b border-purple-200/50 dark:border-purple-800/30 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
+        <header data-testid="navbar" className="sticky top-0 z-40 border-b border-purple-200/50 dark:border-purple-800/30 bg-white/80 dark:bg-zinc-950/80 backdrop-blur-md">
             <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                 <div className="flex flex-col items-start gap-2 py-3 sm:h-16 sm:flex-row sm:items-center sm:justify-between sm:gap-0 sm:py-0">
                     {/* Logo */}
-                    <Link href="/" className="flex items-center gap-2 group" aria-label={t("app.name")}>
+                    <Link href="/" data-testid="navbar-logo" className="flex items-center gap-2 group" aria-label={t("app.name")}>
                         <PsychedelicLogo size={32} />
                         <span className="text-lg font-bold psychedelic-text">{t("app.name")}</span>
                     </Link>
 
                     {/* Desktop nav */}
-                    <nav className="hidden md:flex items-center gap-1" aria-label="Main navigation">
+                    <nav data-testid="navbar-desktop" className="hidden md:flex items-center gap-1" aria-label="Main navigation">
                         {isAuth &&
                             navLinks.map((link) => {
                                 const Icon = link.icon;
@@ -76,6 +79,7 @@ export function Navbar() {
                                     <Link
                                         key={link.href}
                                         href={link.href}
+                                        data-testid={linkTestId(link.href)}
                                         className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${isActive(link.href)
                                             ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
                                             : "text-zinc-600 dark:text-zinc-400 hover:text-purple-600 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/10"
@@ -99,6 +103,7 @@ export function Navbar() {
                                 // Force page reload so all strings update
                                 window.location.reload();
                             }}
+                            data-testid="navbar-language-toggle"
                             className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
                             aria-label="Switch language"
                         >
@@ -108,6 +113,7 @@ export function Navbar() {
 
                         <button
                             onClick={toggleTheme}
+                            data-testid="navbar-theme-toggle"
                             className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
                             aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : "Toggle theme"}
                         >
@@ -119,6 +125,7 @@ export function Navbar() {
                                 variant="ghost"
                                 size="sm"
                                 onClick={logout}
+                                data-testid="navbar-logout-button"
                                 leftIcon={<LogOut className="h-4 w-4" />}
                                 className="hidden md:flex"
                             >
@@ -129,6 +136,7 @@ export function Navbar() {
                         {/* Mobile menu button */}
                         <button
                             onClick={() => setMobileOpen(!mobileOpen)}
+                            data-testid="navbar-mobile-toggle"
                             className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 md:hidden"
                             aria-label={mobileOpen ? t("nav.close_menu") : t("nav.open_menu")}
                             aria-expanded={mobileOpen}
@@ -140,7 +148,7 @@ export function Navbar() {
 
                 {/* Mobile nav */}
                 {mobileOpen && (
-                    <nav className="md:hidden border-t border-purple-100 dark:border-purple-800/30 py-3" aria-label="Mobile navigation">
+                    <nav data-testid="navbar-mobile-menu" className="md:hidden border-t border-purple-100 dark:border-purple-800/30 py-3" aria-label="Mobile navigation">
                         {isAuth &&
                             navLinks.map((link) => {
                                 const Icon = link.icon;
@@ -148,6 +156,7 @@ export function Navbar() {
                                     <Link
                                         key={link.href}
                                         href={link.href}
+                                        data-testid={`${linkTestId(link.href)}-mobile`}
                                         onClick={() => setMobileOpen(false)}
                                         className={`flex items-center gap-3 px-3 py-3 rounded-lg text-sm font-medium transition-colors ${isActive(link.href)
                                             ? "bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300"
@@ -163,6 +172,7 @@ export function Navbar() {
                         {isAuth && (
                             <button
                                 onClick={() => { logout(); setMobileOpen(false); }}
+                                data-testid="navbar-logout-button-mobile"
                                 className="flex items-center gap-3 w-full px-3 py-3 rounded-lg text-sm font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
                             >
                                 <LogOut className="h-5 w-5" />

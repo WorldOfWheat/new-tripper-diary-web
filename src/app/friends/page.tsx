@@ -809,14 +809,14 @@ function FriendsContent() {
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
-            <div className="flex flex-1 items-center justify-center min-h-screen">
+            <div data-testid="friends-loading" className="flex flex-1 items-center justify-center min-h-screen">
                 <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
             </div>
         );
     }
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="friends-page" className="min-h-screen">
             <div className="psychedelic-bg text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <h1 className="text-3xl font-bold">{t("friends.title")}</h1>
@@ -825,7 +825,7 @@ function FriendsContent() {
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
                 {error && (
-                    <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300" role="alert">
+                    <div data-testid="friends-error" className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300" role="alert">
                         {error}
                     </div>
                 )}
@@ -836,6 +836,7 @@ function FriendsContent() {
                         <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
                         <input
                             type="email"
+                            data-testid="friends-search-input"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
@@ -847,6 +848,7 @@ function FriendsContent() {
                     <Button
                         variant="primary"
                         size="sm"
+                        data-testid="friends-search-button"
                         onClick={handleSearch}
                         loading={searching}
                         leftIcon={<Search className="h-4 w-4" />}
@@ -857,18 +859,19 @@ function FriendsContent() {
 
                 {/* Search Results */}
                 {searchResults !== null && (
-                    <div className="mb-8">
+                    <div data-testid="friends-search-results" className="mb-8">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                             <UserPlus className="h-5 w-5 text-green-500" />
                             {t("friends.search_results")}
                         </h2>
                         {searchResults.length === 0 ? (
-                            <p className="text-zinc-500 dark:text-zinc-400 text-center py-6">{t("friends.no_users_found")}</p>
+                            <p data-testid="friends-search-empty" className="text-zinc-500 dark:text-zinc-400 text-center py-6">{t("friends.no_users_found")}</p>
                         ) : (
                             <div className="space-y-3">
                                 {searchResults.map((user) => (
                                     <div
                                         key={user.user_id}
+                                        data-testid={`friends-search-result-${user.user_id}`}
                                         className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow"
                                     >
                                         <div className="flex items-center gap-3">
@@ -883,6 +886,7 @@ function FriendsContent() {
                                         <Button
                                             variant="primary"
                                             size="sm"
+                                            data-testid={`friends-add-friend-button-${user.user_id}`}
                                             leftIcon={<UserPlus className="h-4 w-4" />}
                                             onClick={() => handleAddFriend(user.user_id)}
                                             loading={addingFriend === user.user_id}
@@ -898,7 +902,7 @@ function FriendsContent() {
 
                 {/* Incoming Requests */}
                 {requests.length > 0 && (
-                    <div className="mb-12">
+                    <div data-testid="friends-incoming-requests" className="mb-12">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                             <MessageCircle className="h-5 w-5 text-pink-500" />
                             {t("friends.incoming_requests")}
@@ -910,6 +914,7 @@ function FriendsContent() {
                             {requests.map((req) => (
                                 <div
                                     key={req.friend_request_id}
+                                    data-testid={`friends-incoming-request-${req.friend_request_id}`}
                                     className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow"
                                 >
                                     <div className="flex items-center gap-3">
@@ -928,6 +933,7 @@ function FriendsContent() {
                                         <Button
                                             variant="primary"
                                             size="sm"
+                                            data-testid={`friends-accept-request-button-${req.friend_request_id}`}
                                             onClick={() => handleAccept(req.friend_request_id, req.from_user.user_id)}
                                             loading={acceptingId === req.friend_request_id}
                                             leftIcon={<Check className="h-4 w-4" />}
@@ -937,6 +943,7 @@ function FriendsContent() {
                                         <Button
                                             variant="ghost"
                                             size="sm"
+                                            data-testid={`friends-reject-request-button-${req.friend_request_id}`}
                                             onClick={() => handleReject(req.friend_request_id)}
                                             leftIcon={<XIcon className="h-4 w-4" />}
                                         >
@@ -950,7 +957,7 @@ function FriendsContent() {
                 )}
 
                 {/* Friend List */}
-                <div>
+                <div data-testid="friends-list-section">
                     <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                         <Users className="h-5 w-5 text-purple-500" />
                         {t("friends.friend_list")}
@@ -960,21 +967,22 @@ function FriendsContent() {
                     </h2>
 
                     {loading ? (
-                        <div className="flex justify-center py-8">
+                        <div data-testid="friends-list-loading" className="flex justify-center py-8">
                             <div className="h-8 w-8 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                         </div>
                     ) : filteredFriends.length === 0 ? (
-                        <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                        <div data-testid="friends-empty-state" className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                             <Users className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                             <p className="text-zinc-500 dark:text-zinc-400 text-lg mb-4">
                                 {searchQuery ? t("friends.no_matching") : t("friends.no_friends")}
                             </p>
                         </div>
                     ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div data-testid="friends-list" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                             {filteredFriends.map((f) => (
                                 <div
                                     key={f.friendship_id}
+                                    data-testid={`friend-card-${f.friendship_id}`}
                                     className="bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all"
                                 >
                                     <div className="flex items-start justify-between">
@@ -992,6 +1000,7 @@ function FriendsContent() {
                                         <div className="flex items-center gap-1 shrink-0">
                                             <button
                                                 onClick={() => handleShowSecurityCode(f.user.user_id, f.user.display_name)}
+                                                data-testid={`friend-security-code-button-${f.user.user_id}`}
                                                 className="p-2 text-zinc-400 hover:text-purple-500 transition-colors rounded-lg hover:bg-purple-50 dark:hover:bg-purple-900/20"
                                                 aria-label={t("friends.security_code")}
                                                 title={t("friends.show_security_code")}
@@ -1000,6 +1009,7 @@ function FriendsContent() {
                                             </button>
                                             <button
                                                 onClick={() => setRemoveConfirm(f.friendship_id)}
+                                                data-testid={`friend-remove-button-${f.friendship_id}`}
                                                 className="p-2 text-zinc-400 hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
                                                 aria-label={t("friends.remove")}
                                             >
@@ -1036,6 +1046,7 @@ function FriendsContent() {
                 title={t("friends.remove")}
                 message={t("friends.remove_confirm")}
                 confirmLabel={t("friends.remove")}
+                testId="friends-remove-confirm-modal"
             />
         </div>
     );
@@ -1045,7 +1056,7 @@ export default function FriendsPage() {
     return (
         <Suspense
             fallback={
-                <div className="flex flex-1 items-center justify-center min-h-screen">
+                <div data-testid="friends-suspense-loading" className="flex flex-1 items-center justify-center min-h-screen">
                     <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                 </div>
             }

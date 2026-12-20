@@ -335,14 +335,14 @@ export default function DiaryListPage() {
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
-            <div className="flex flex-1 items-center justify-center min-h-screen">
+            <div data-testid="diary-loading" className="flex flex-1 items-center justify-center min-h-screen">
                 <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
             </div>
         );
     }
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="diary-page" className="min-h-screen">
             <div className="psychedelic-bg text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <h1 className="text-3xl font-bold">{t("diary.title")}</h1>
@@ -352,12 +352,13 @@ export default function DiaryListPage() {
             {/* Master Key Warning Banner */}
             {missingMasterKey && (
                 <div className="mx-auto max-w-7xl px-4 py-4 sm:px-6 lg:px-8 -mb-4">
-                    <div className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-2xl p-4 flex items-start gap-3">
+                    <div data-testid="diary-missing-master-key-banner" className="bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/30 rounded-2xl p-4 flex items-start gap-3">
                         <AlertTriangle className="h-5 w-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
                         <div className="flex-1">
                             <p className="text-sm font-medium text-amber-800 dark:text-amber-300">{t("diary.banner.no_master_key")}</p>
                             <button
                                 onClick={() => router.push("/auth/master-key")}
+                                data-testid="diary-set-master-key-button"
                                 className="text-sm text-amber-700 dark:text-amber-400 underline hover:no-underline mt-1"
                             >
                                 {t("diary.banner.set_master_key")}
@@ -375,6 +376,7 @@ export default function DiaryListPage() {
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
                         <input
                             type="text"
+                            data-testid="diary-search-input"
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder={t("diary.search")}
@@ -405,6 +407,7 @@ export default function DiaryListPage() {
                             <Button
                                 variant={filter === "all" ? "primary" : "ghost"}
                                 size="sm"
+                                data-testid="diary-filter-all-button"
                                 onClick={() => setFilter("all")}
                                 leftIcon={<BookOpen className="h-4 w-4" />}
                             >
@@ -413,6 +416,7 @@ export default function DiaryListPage() {
                             <Button
                                 variant={filter === "starred" ? "primary" : "ghost"}
                                 size="sm"
+                                data-testid="diary-filter-starred-button"
                                 onClick={() => setFilter(filter === "starred" ? "all" : "starred")}
                                 leftIcon={<Star className={`h-4 w-4 ${filter === "starred" ? "fill-current" : ""}`} />}
                             >
@@ -421,6 +425,7 @@ export default function DiaryListPage() {
                             <Button
                                 variant="ghost"
                                 size="sm"
+                                data-testid="diary-sort-button"
                                 onClick={() => setSort(sort === "date_desc" ? "date_asc" : "date_desc")}
                                 leftIcon={<ArrowUpDown className="h-4 w-4" />}
                             >
@@ -434,6 +439,7 @@ export default function DiaryListPage() {
                             <Button
                                 variant="primary"
                                 size="sm"
+                                data-testid="diary-new-button"
                                 onClick={() => router.push("/diary/new")}
                                 leftIcon={<Plus className="h-4 w-4" />}
                             >
@@ -442,6 +448,7 @@ export default function DiaryListPage() {
                             <Button
                                 variant="outline"
                                 size="sm"
+                                data-testid="diary-import-button"
                                 onClick={() => setImportOpen(true)}
                                 leftIcon={<Upload className="h-4 w-4" />}
                             >
@@ -450,6 +457,7 @@ export default function DiaryListPage() {
                             <Button
                                 variant="outline"
                                 size="sm"
+                                data-testid="diary-export-all-button"
                                 onClick={handleExportAll}
                                 disabled={exporting || entries.length === 0}
                                 leftIcon={exporting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
@@ -467,6 +475,7 @@ export default function DiaryListPage() {
                             </span>
                             <button
                                 type="button"
+                                data-testid="diary-tag-filter-all-button"
                                 onClick={() => setTagFilter(null)}
                                 className={`rounded-full px-3 py-1 text-sm transition-colors ${
                                     tagFilter === null
@@ -482,6 +491,7 @@ export default function DiaryListPage() {
                                     <button
                                         key={tag.name}
                                         type="button"
+                                        data-testid={`diary-tag-filter-${tag.name}`}
                                         onClick={() => setTagFilter(active ? null : tag.name)}
                                         className={`rounded-full px-3 py-1 text-sm transition-colors ${
                                             active
@@ -500,7 +510,7 @@ export default function DiaryListPage() {
 
                 {/* Export Progress Modal */}
                 {exportStatus !== "idle" && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+                    <div data-testid="diary-export-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
                         <div className="bg-white dark:bg-zinc-900 rounded-2xl p-8 max-w-md w-full mx-4 shadow-2xl psychedelic-border">
                             {exportStatus === "progress" && (
                                 <div className="text-center">
@@ -537,6 +547,7 @@ export default function DiaryListPage() {
                                         {t("diary.export_success", { count: entries.length })}
                                     </h3>
                                     <button
+                                        data-testid="diary-export-close-button"
                                         onClick={() => setExportStatus("idle")}
                                         className="mt-4 text-sm text-purple-600 dark:text-purple-400 underline hover:no-underline"
                                     >
@@ -551,6 +562,7 @@ export default function DiaryListPage() {
                                         {t("diary.export_error", { error: exportError || "" })}
                                     </h3>
                                     <button
+                                        data-testid="diary-export-error-close-button"
                                         onClick={() => setExportStatus("idle")}
                                         className="mt-4 text-sm text-purple-600 dark:text-purple-400 underline hover:no-underline"
                                     >
@@ -564,20 +576,20 @@ export default function DiaryListPage() {
 
                 {/* Content */}
                 {loading ? (
-                    <div className="flex justify-center py-16" role="status">
+                    <div data-testid="diary-list-loading" className="flex justify-center py-16" role="status">
                         <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" aria-hidden="true" />
                     </div>
                 ) : error ? (
-                    <div className="text-center py-16">
+                    <div data-testid="diary-list-error" className="text-center py-16">
                         <p className="text-red-500 mb-4">{error}</p>
-                        <Button variant="outline" onClick={() => window.location.reload()}>
+                        <Button variant="outline" data-testid="diary-list-retry-button" onClick={() => window.location.reload()}>
                             {t("error.retry")}
                         </Button>
                     </div>
                 ) : displayItems.length === 0 &&
                   !loadingMore &&
                   !(isSearchActive && (searching || indexStatus === "building")) ? (
-                    <div className="text-center py-16">
+                    <div data-testid="diary-empty-state" className="text-center py-16">
                         <BookOpen className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                         <p className="text-zinc-500 dark:text-zinc-400 text-lg mb-4">
                             {isSearchActive ? t("diary.search.no_results") : t("diary.empty")}
@@ -590,10 +602,11 @@ export default function DiaryListPage() {
                     </div>
                 ) : (
                     <>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
+                        <div data-testid="diary-entry-list" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
                             {displayItems.map((entry) => (
                                 <button
                                     key={entry.entry_id}
+                                    data-testid={`diary-entry-card-${entry.entry_id}`}
                                     onClick={() => router.push(`/diary/${entry.entry_id}`)}
                                     className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] active:scale-[0.98] transition-all duration-200 text-left w-full"
                                     aria-label={entry.title}

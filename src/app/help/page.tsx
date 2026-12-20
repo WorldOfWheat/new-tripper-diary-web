@@ -62,7 +62,7 @@ export default function HelpPage() {
     ];
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="help-page" className="min-h-screen">
             <div className="psychedelic-bg text-white py-16">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 text-center">
                     <HelpCircle className="h-16 w-16 mx-auto mb-4 text-white/80" />
@@ -78,7 +78,7 @@ export default function HelpPage() {
                     {sections.map((section, i) => {
                         const Icon = section.icon;
                         return (
-                            <div key={i} className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all">
+                            <div key={i} data-testid={`help-section-${i}`} className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all">
                                 <div className="flex items-center gap-3 mb-4">
                                     <div className="h-12 w-12 rounded-xl psychedelic-bg flex items-center justify-center">
                                         <Icon className="h-6 w-6 text-white" />
@@ -106,7 +106,7 @@ export default function HelpPage() {
                     <h2 className="text-2xl font-bold text-zinc-900 dark:text-zinc-100 mb-8 text-center">{t("help.faq.title")}</h2>
                     <div className="max-w-3xl mx-auto space-y-6">
                         {faqItems.map((item, i) => (
-                            <FaqItem key={i} q={t(item.qKey)} a={t(item.aKey)} />
+                            <FaqItem key={i} index={i} q={t(item.qKey)} a={t(item.aKey)} />
                         ))}
                     </div>
                 </div>
@@ -115,9 +115,9 @@ export default function HelpPage() {
     );
 }
 
-function FaqItem({ q, a }: { q: string; a: string }) {
+function FaqItem({ q, a, index }: { q: string; a: string; index: number }) {
     return (
-        <details className="group bg-white dark:bg-zinc-900 rounded-xl p-6 psychedelic-border">
+        <details data-testid={`help-faq-${index}`} className="group bg-white dark:bg-zinc-900 rounded-xl p-6 psychedelic-border">
             <summary className="font-semibold text-zinc-900 dark:text-zinc-100 cursor-pointer list-none flex items-center justify-between">
                 {q}
                 <ArrowRight className="h-4 w-4 text-purple-500 group-open:rotate-90 transition-transform" />

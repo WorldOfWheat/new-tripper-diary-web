@@ -45,7 +45,7 @@ export function TagInput({
   const atLimit = value.length >= MAX_TAGS;
 
   return (
-    <div>
+    <div data-testid="tag-input">
       <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">
         {label ?? t("diary.tags.label")}
       </h3>
@@ -55,12 +55,14 @@ export function TagInput({
           {value.map((tag) => (
             <span
               key={tag}
+              data-testid={`tag-input-chip-${tag}`}
               className="inline-flex items-center gap-1 rounded-full bg-purple-100 dark:bg-purple-900/40 px-3 py-1 text-sm text-purple-700 dark:text-purple-300"
             >
               <TagIcon className="h-3.5 w-3.5" aria-hidden="true" />
               {tag}
               <button
                 type="button"
+                data-testid={`tag-input-remove-${tag}`}
                 onClick={() => onChange(removeTag(value, tag))}
                 disabled={disabled}
                 className="ml-0.5 rounded-full p-0.5 hover:bg-purple-200 dark:hover:bg-purple-800 disabled:opacity-50"
@@ -75,6 +77,7 @@ export function TagInput({
 
       <input
         type="text"
+        data-testid="tag-input-field"
         value={input}
         onChange={(event) => setInput(event.target.value)}
         onKeyDown={handleKeyDown}

@@ -255,7 +255,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 
     return (
         <>
-            <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
+            <div data-testid="settings-master-key-card" className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                 <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
                     <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-amber-500/20 flex items-center justify-center">
                         <KeyRound className="h-5 w-5 text-amber-300" />
@@ -265,7 +265,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                         <p className="text-sm text-white/50">{t("settings.master_key.desc")}</p>
                     </div>
                 </div>
-                <Button variant="secondary" size="lg" onClick={() => setOpen(true)}
+                <Button variant="secondary" size="lg" data-testid="settings-master-key-change-button" onClick={() => setOpen(true)}
                     className="w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
                     leftIcon={<KeyRound className="h-5 w-5" />}>
                     {t("settings.master_key.change")}
@@ -274,12 +274,13 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 
             <Modal open={open} onClose={() => { if (!changing) { setOpen(false); setError(null); } }}
                 title={t("settings.master_key.title")}
+                testId="settings-master-key-modal"
                 footer={
                     <div className="flex justify-end gap-2">
-                        <Button variant="ghost" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
+                        <Button variant="ghost" data-testid="settings-master-key-modal-cancel-button" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
                             {t("common.cancel")}
                         </Button>
-                        <Button variant="primary" onClick={handleChange} loading={changing}
+                        <Button variant="primary" data-testid="settings-master-key-modal-submit-button" onClick={handleChange} loading={changing}
                             disabled={changing || !currentPassword || !newPassword || !confirmPassword}>
                             {changing ? t("settings.master_key.changing") : t("settings.master_key.change")}
                         </Button>
@@ -287,16 +288,16 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 }>
                 <div className="space-y-4">
                     {error && (
-                        <div className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
+                        <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
                     )}
                     <div>
                         <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.current_password")}</label>
                         <div className="relative">
-                            <input type={showCurrent ? "text" : "password"} value={currentPassword}
+                            <input type={showCurrent ? "text" : "password"} data-testid="settings-master-key-current-password-input" value={currentPassword}
                                 onChange={(e) => setCurrentPassword(e.target.value)}
                                 className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
                                 placeholder="••••••••" />
-                            <button type="button" onClick={() => setShowCurrent(!showCurrent)}
+                            <button type="button" data-testid="settings-master-key-current-password-toggle" onClick={() => setShowCurrent(!showCurrent)}
                                 className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
                                 {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                             </button>
@@ -305,11 +306,11 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                     <div>
                         <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.new_password")}</label>
                         <div className="relative">
-                            <input type={showNew ? "text" : "password"} value={newPassword}
+                            <input type={showNew ? "text" : "password"} data-testid="settings-master-key-new-password-input" value={newPassword}
                                 onChange={(e) => setNewPassword(e.target.value)}
                                 className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
                                 placeholder="••••••••" />
-                            <button type="button" onClick={() => setShowNew(!showNew)}
+                            <button type="button" data-testid="settings-master-key-new-password-toggle" onClick={() => setShowNew(!showNew)}
                                 className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
                                 {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                             </button>
@@ -318,11 +319,11 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                     <div>
                         <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.confirm_password")}</label>
                         <div className="relative">
-                            <input type={showConfirm ? "text" : "password"} value={confirmPassword}
+                            <input type={showConfirm ? "text" : "password"} data-testid="settings-master-key-confirm-password-input" value={confirmPassword}
                                 onChange={(e) => setConfirmPassword(e.target.value)}
                                 className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
                                 placeholder="••••••••" />
-                            <button type="button" onClick={() => setShowConfirm(!showConfirm)}
+                            <button type="button" data-testid="settings-master-key-confirm-password-toggle" onClick={() => setShowConfirm(!showConfirm)}
                                 className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
                                 {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                             </button>
@@ -515,7 +516,7 @@ export default function SettingsPage() {
     }
 
     return (
-        <div id="main-content" className="min-h-screen psychedelic-bg">
+        <div id="main-content" data-testid="settings-page" className="min-h-screen psychedelic-bg">
             {/* Dark overlay to improve text readability against psychedelic background — fixed so it stays covering the background on scroll */}
             <div className="fixed inset-0 bg-black/40 pointer-events-none" />
             <div className="relative mx-auto max-w-3xl px-4 py-12 sm:px-6 lg:px-8">
@@ -530,6 +531,7 @@ export default function SettingsPage() {
                 {/* Status message */}
                 {status && (
                     <div
+                        data-testid="settings-status-message"
                         className={`mb-6 p-4 rounded-xl text-sm flex items-center gap-3 ${status.type === "success"
                             ? "bg-green-500/20 border border-green-400/30 text-green-200"
                             : "bg-red-500/20 border border-red-400/30 text-red-200"
@@ -545,7 +547,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Account Info Card */}
-                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
+                <div data-testid="settings-account-card" className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
                         <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-purple-500/20 flex items-center justify-center">
                             <User className="h-5 w-5 text-purple-300" />
@@ -568,7 +570,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Passkey Management Card */}
-                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
+                <div data-testid="settings-passkey-card" className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
                         <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-cyan-500/20 flex items-center justify-center">
                             <Fingerprint className="h-5 w-5 text-cyan-300" />
@@ -592,7 +594,7 @@ export default function SettingsPage() {
                             <div className="space-y-2 mb-4">
                                 <h3 className="text-sm font-medium text-white/70">{t("settings.passkey.registered_passkeys")}</h3>
                                 {passkeyCredentials.map((cred) => (
-                                    <div key={cred.credential_id} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/10">
+                                    <div key={cred.credential_id} data-testid={`settings-passkey-credential-${cred.credential_id}`} className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/10">
                                         <div className="flex items-center gap-3 min-w-0">
                                             <Fingerprint className="h-4 w-4 text-cyan-400 flex-shrink-0" />
                                             <div className="min-w-0">
@@ -603,6 +605,7 @@ export default function SettingsPage() {
                                         <div className="flex items-center gap-1 flex-shrink-0">
                                             <button
                                                 onClick={() => { setRenameCredential({ credential_id: cred.credential_id, display_name: cred.display_name }); setRenameValue(cred.display_name); }}
+                                                data-testid={`settings-passkey-rename-button-${cred.credential_id}`}
                                                 className="p-2 rounded-lg text-zinc-400 hover:text-cyan-400 hover:bg-cyan-500/10 transition-colors"
                                                 title={t("settings.passkey.rename")}
                                             >
@@ -610,6 +613,7 @@ export default function SettingsPage() {
                                             </button>
                                             <button
                                                 onClick={() => setUnlinkCredentialId(cred.credential_id)}
+                                                data-testid={`settings-passkey-unlink-button-${cred.credential_id}`}
                                                 className="p-2 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-500/10 transition-colors"
                                                 title={t("settings.passkey.unlink")}
                                             >
@@ -624,6 +628,7 @@ export default function SettingsPage() {
                         <Button
                             variant="secondary"
                             size="lg"
+                            data-testid="settings-register-passkey-button"
                             onClick={handleRegisterPasskey}
                             loading={registering}
                             disabled={registering}
@@ -636,7 +641,7 @@ export default function SettingsPage() {
                 </div>
 
                 {/* Telegram Notification Card */}
-                <div className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
+                <div data-testid="settings-telegram-card" className="card-glass border border-white/20 rounded-2xl p-6 mb-6">
                     <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
                         <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-sky-500/20 flex items-center justify-center">
                             <MessageCircle className="h-5 w-5 text-sky-300" />
@@ -653,7 +658,7 @@ export default function SettingsPage() {
                         </div>
                     ) : telegramLinked ? (
                         <div className="space-y-4">
-                            <div className="flex items-center gap-3 p-4 rounded-xl bg-green-500/10 border border-green-400/20">
+                            <div data-testid="settings-telegram-linked-status" className="flex items-center gap-3 p-4 rounded-xl bg-green-500/10 border border-green-400/20">
                                 <CheckCircle className="h-5 w-5 text-green-400 flex-shrink-0" />
                                 <div>
                                     <p className="text-green-200 text-sm font-medium">{t("settings.telegram.linked")}</p>
@@ -679,6 +684,7 @@ export default function SettingsPage() {
                                         setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to unlink Telegram" });
                                     }
                                 }}
+                                data-testid="settings-telegram-unlink-button"
                                 className="w-full bg-red-500/10 text-red-200 hover:bg-red-500/20 border border-red-400/30"
                                 leftIcon={<Trash2 className="h-5 w-5" />}
                             >
@@ -698,12 +704,13 @@ export default function SettingsPage() {
                                     {t("settings.telegram.step2")}
                                 </p>
                                 <div className="flex items-center gap-2 w-full">
-                                    <code className="flex-1 p-3 rounded-lg bg-black/30 text-cyan-300 font-mono text-sm text-center border border-white/10 select-all">
+                                    <code data-testid="settings-telegram-link-code" className="flex-1 p-3 rounded-lg bg-black/30 text-cyan-300 font-mono text-sm text-center border border-white/10 select-all">
                                         /link {telegramCode}
                                     </code>
                                     <Button
                                         variant="secondary"
                                         size="sm"
+                                        data-testid="settings-telegram-copy-button"
                                         onClick={handleCopyCode}
                                         className="bg-white/10 text-white hover:bg-white/20 border border-white/30 flex-shrink-0"
                                         leftIcon={copied ? <CheckCircle className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
@@ -724,6 +731,7 @@ export default function SettingsPage() {
                             <Button
                                 variant="secondary"
                                 size="lg"
+                                data-testid="settings-telegram-link-button"
                                 onClick={handleTelegramLink}
                                 loading={telegramGenerating}
                                 disabled={telegramGenerating}
@@ -742,7 +750,7 @@ export default function SettingsPage() {
                 )}
 
                 {/* Login History Card */}
-                <div className="card-glass border border-white/20 rounded-2xl p-6">
+                <div data-testid="settings-login-history-card" className="card-glass border border-white/20 rounded-2xl p-6">
                     <div className="flex flex-col items-start gap-3 mb-4 sm:flex-row sm:items-center">
                         <div className="h-10 w-10 flex-shrink-0 rounded-lg bg-amber-500/20 flex items-center justify-center">
                             <History className="h-5 w-5 text-amber-300" />
@@ -761,7 +769,7 @@ export default function SettingsPage() {
                         <p className="text-white/40 text-sm text-center py-8">{t("settings.login_history.empty")}</p>
                     ) : (
                         <div className="overflow-x-auto">
-                            <table className="w-full text-sm">
+                            <table data-testid="settings-login-history-table" className="w-full text-sm">
                                 <thead>
                                     <tr className="border-b border-white/10">
                                         <th className="text-left py-2 pr-4 text-white/50 font-medium">{t("settings.login_history.time")}</th>
@@ -774,7 +782,7 @@ export default function SettingsPage() {
                                     {loginRecords.map((record) => {
                                         const isSuccess = record.success !== false;
                                         return (
-                                            <tr key={record.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
+                                            <tr key={record.id} data-testid={`settings-login-record-${record.id}`} className="border-b border-white/5 hover:bg-white/5 transition-colors">
                                                 <td className="py-3 pr-4 text-white/80 whitespace-nowrap">{formatDateTime(record.created_at)}</td>
                                                 <td className="py-3 pr-4 text-white/80">
                                                     <span className="inline-flex items-center gap-1.5">
@@ -812,6 +820,7 @@ export default function SettingsPage() {
                 title={t("settings.passkey.unlink")}
                 message={t("settings.passkey.unlink_confirm")}
                 confirmLabel={t("settings.passkey.unlink")}
+                testId="settings-unlink-passkey-confirm-modal"
             />
 
             {renameCredential && (
@@ -819,12 +828,13 @@ export default function SettingsPage() {
                     open={!!renameCredential}
                     onClose={() => { if (!renaming) { setRenameCredential(null); } }}
                     title={t("settings.passkey.rename")}
+                    testId="settings-rename-passkey-modal"
                     footer={
                         <div className="flex justify-end gap-2">
-                            <Button variant="ghost" onClick={() => setRenameCredential(null)} disabled={renaming}>
+                            <Button variant="ghost" data-testid="settings-rename-passkey-cancel-button" onClick={() => setRenameCredential(null)} disabled={renaming}>
                                 {t("common.cancel")}
                             </Button>
-                            <Button variant="primary" onClick={handleRenamePasskey} loading={renaming}
+                            <Button variant="primary" data-testid="settings-rename-passkey-submit-button" onClick={handleRenamePasskey} loading={renaming}
                                 disabled={renaming || !renameValue.trim()}>
                                 {renaming ? t("common.loading") : t("settings.passkey.rename")}
                             </Button>
@@ -835,6 +845,7 @@ export default function SettingsPage() {
                         <label className="block text-sm text-white/60 mb-1">{t("settings.passkey.rename_label")}</label>
                         <input
                             type="text"
+                            data-testid="settings-rename-passkey-input"
                             value={renameValue}
                             onChange={(e) => setRenameValue(e.target.value)}
                             className="w-full px-4 py-2.5 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"

@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Shield, Eye, EyeOff, AlertCircle } from "lucide-react";
+import { Shield, Eye, EyeOff, AlertCircle } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -59,7 +59,7 @@ export default function MasterKeyPage() {
 
     if (state.stage === "loading") {
         return (
-            <div className="flex min-h-screen items-center justify-center psychedelic-bg">
+            <div data-testid="master-key-loading" className="flex min-h-screen items-center justify-center psychedelic-bg">
                 <div className="text-center">
                     <div className="h-16 w-16 rounded-full border-4 border-white border-t-transparent animate-spin mx-auto mb-4" />
                     <h1 className="text-2xl font-bold text-white mb-2">{t("auth.fullscreen.title")}</h1>
@@ -72,7 +72,7 @@ export default function MasterKeyPage() {
     if (state.stage === "unauthenticated") return null;
 
     return (
-        <div className="flex min-h-screen items-center justify-center psychedelic-bg p-4">
+        <div data-testid="master-key-page" className="flex min-h-screen items-center justify-center psychedelic-bg p-4">
             <div className="w-full max-w-md">
                 <div className="text-center mb-8">
                     <div className={`h-20 w-20 rounded-2xl flex items-center justify-center mx-auto mb-4 ${needsSetup ? "bg-orange-500/20" : "bg-purple-500/20"} backdrop-blur-sm`}>
@@ -93,6 +93,7 @@ export default function MasterKeyPage() {
                 <div className="bg-white/10 backdrop-blur-md border border-white/20 rounded-2xl p-8">
                     {error && (
                         <div
+                            data-testid="master-key-error"
                             className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm flex items-center gap-2"
                             role="alert"
                         >
@@ -109,6 +110,7 @@ export default function MasterKeyPage() {
                             <div className="relative">
                                 <input
                                     id="master-password"
+                                    data-testid="master-key-password-input"
                                     type={showPassword ? "text" : "password"}
                                     value={password}
                                     onChange={(e) => setPassword(e.target.value)}
@@ -120,6 +122,7 @@ export default function MasterKeyPage() {
                                 />
                                 <button
                                     type="button"
+                                    data-testid="master-key-toggle-password-visibility"
                                     onClick={() => setShowPassword(!showPassword)}
                                     className="absolute right-3 top-1/2 -translate-y-1/2 text-white/50 hover:text-white/80 transition-colors"
                                     aria-label={showPassword ? "Hide password" : "Show password"}
@@ -136,6 +139,7 @@ export default function MasterKeyPage() {
                                 </label>
                                 <input
                                     id="confirm-password"
+                                    data-testid="master-key-confirm-password-input"
                                     type={showPassword ? "text" : "password"}
                                     value={confirmPassword}
                                     onChange={(e) => setConfirmPassword(e.target.value)}
@@ -150,6 +154,7 @@ export default function MasterKeyPage() {
                         <Button
                             variant="secondary"
                             size="lg"
+                            data-testid="master-key-submit-button"
                             onClick={handleSubmit}
                             loading={loading}
                             className="w-full bg-white text-purple-700 hover:bg-white/90 font-bold"

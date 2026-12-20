@@ -1,10 +1,11 @@
 "use client";
 
-import { useState, useRef, useCallback } from "react";
-import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from "lucide-react";
+import { useState, useRef, useCallback, useMemo } from "react";
+import { Upload, FileText, CheckCircle, AlertCircle, X, Loader2 } from "@/components/ui/icons";
 import { Button } from "@/components/ui/Button";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { useTranslation } from "@/lib/i18n";
+import { parseTags } from "@/lib/tags";
 
 interface ImportResult {
     fileName: string;
@@ -61,6 +62,8 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
     const [results, setResults] = useState<ImportResult[]>([]);
     const [status, setStatus] = useState<"select" | "importing" | "done">("select");
     const [dragOver, setDragOver] = useState(false);
+    const [tagsInput, setTagsInput] = useState("");
+    const importTags = useMemo(() => parseTags(tagsInput), [tagsInput]);
 
     const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
         const selected = Array.from(e.target.files || []);
@@ -134,6 +137,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
 
                 await api.createEntry({
                     title: parsed.title, starred: false, occurred_on: parsed.date, visibility: "private",
+                    tags: importTags,
                     entry_key_wrapped_by_master: entryKeyWrapped, payload_manifest_cipher: manifestCipher,
                     payload_objects: { text_object_id: uploadObj.object_id, image_object_ids: [] },
                 });
@@ -158,6 +162,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
 
                 await api.createEntry({
                     title: parsed.title, starred: false, occurred_on: parsed.date, visibility: "public",
+                    tags: importTags,
                     payload_objects: { text_object_id: uploadObj.object_id, image_object_ids: [] },
                 });
 
@@ -166,7 +171,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
         } catch (err) {
             return { fileName: file.name, status: "error", title: file.name, message: err instanceof Error ? err.message : "Unknown error" };
         }
-    }, [masterKey]);
+    }, [masterKey, importTags]);
 
     const startImport = useCallback(async () => {
         if (files.length === 0) return;
@@ -203,6 +208,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
     const handleReset = useCallback(() => {
         setFiles([]);
         setResults([]);
+        setTagsInput("");
         setStatus("select");
         if (fileInputRef.current) {
             fileInputRef.current.value = "";
@@ -220,7 +226,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
     const errorCount = results.filter((r) => r.status === "error").length;
 
     return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
+        <div data-testid="bulk-import-modal" className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
             <div className="bg-white dark:bg-zinc-900 rounded-2xl p-6 max-w-lg w-full mx-4 shadow-2xl psychedelic-border max-h-[90vh] overflow-y-auto">
                 {/* Header */}
                 <div className="flex items-center justify-between mb-6">
@@ -232,6 +238,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                     </div>
                     <button
                         onClick={handleClose}
+                        data-testid="bulk-import-close-icon-button"
                         className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                         aria-label={t("common.close")}
                     >
@@ -242,6 +249,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                 {status === "select" && (
                     <div className="space-y-4">
                         <div
+                            data-testid="bulk-import-dropzone"
                             onDragOver={handleDragOver}
                             onDragLeave={handleDragLeave}
                             onDrop={handleDrop}
@@ -260,11 +268,27 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                             </p>
                             <input
                                 ref={fileInputRef}
+                                data-testid="bulk-import-file-input"
                                 type="file"
                                 multiple
                                 accept=".txt"
                                 onChange={handleFileSelect}
                                 className="hidden"
+                            />
+                        </div>
+
+                        <div>
+                            <label htmlFor="bulk-import-tags" className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                                {t("diary.import.tags")}
+                            </label>
+                            <input
+                                id="bulk-import-tags"
+                                data-testid="bulk-import-tags-input"
+                                type="text"
+                                value={tagsInput}
+                                onChange={(event) => setTagsInput(event.target.value)}
+                                placeholder={t("diary.tags.placeholder")}
+                                className="w-full rounded-xl border border-purple-200 bg-white px-4 py-2.5 text-sm text-zinc-900 focus:outline-none focus:ring-2 focus:ring-purple-400 dark:border-purple-800 dark:bg-zinc-900 dark:text-zinc-100"
                             />
                         </div>
 
@@ -298,11 +322,12 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                         )}
 
                         <div className="flex justify-end gap-2">
-                            <Button variant="ghost" onClick={handleClose}>
+                            <Button variant="ghost" data-testid="bulk-import-cancel-button" onClick={handleClose}>
                                 {t("common.cancel")}
                             </Button>
                             <Button
                                 variant="primary"
+                                data-testid="bulk-import-start-button"
                                 onClick={startImport}
                                 disabled={files.length === 0 || importing}
                                 leftIcon={<Upload className="h-4 w-4" />}
@@ -378,10 +403,10 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
                         )}
 
                         <div className="flex justify-end gap-2">
-                            <Button variant="ghost" onClick={handleClose}>
+                            <Button variant="ghost" data-testid="bulk-import-done-close-button" onClick={handleClose}>
                                 {t("common.close")}
                             </Button>
-                            <Button variant="secondary" onClick={handleReset}>
+                            <Button variant="secondary" data-testid="bulk-import-import-more-button" onClick={handleReset}>
                                 {t("diary.import.import_more")}
                             </Button>
                         </div>

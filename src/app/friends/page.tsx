@@ -2,12 +2,12 @@
 
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "lucide-react";
+import { Search, Check, X as XIcon, Users, MessageCircle, Clock, UserX, UserPlus, Mail, Shield } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
-import { api, ApiOfflineError, FriendshipListItem, FriendRequestIncomingItem, UserSummary } from "@/lib/api";
+import { api, ApiOfflineError, FriendshipListItem, FriendRequestIncomingItem, FriendRequestOutgoingItem, UserSummary } from "@/lib/api";
 import { formatDate } from "@/lib/formatDate";
 import { VerifyFriendModal } from "@/components/friends/VerifyFriendModal";
 
@@ -28,10 +28,13 @@ function FriendsContent() {
 
     // Verification modal state
     const [verifyModal, setVerifyModal] = useState<{
-        type: "send" | "accept" | "view";
+        type: "accept" | "view";
         userId: string;
         displayName: string;
         words: string[];
+        identityChanged?: boolean;
+        oldFingerprint?: string;
+        newFingerprint?: string;
     } | null>(null);
     const [verifyLoading, setVerifyLoading] = useState(false);
 
@@ -43,13 +46,14 @@ function FriendsContent() {
         replyEphemeralPubB64: string;
         replyCipher: import("@/lib/crypto/types").CipherEnvelope;
         replySignatureB64: string;
+        senderIdentityVersion: number;
+        identityChanged: boolean;
+        senderIdentity: import("@/lib/crypto/identityPin").IdentityLike;
     } | null>(null);
 
-    const [pendingSend, setPendingSend] = useState<{
-        userId: string;
-        displayName: string;
-        payload: import("@/lib/api").CreateFriendRequestRequest;
-    } | null>(null);
+    // Stable owner id for the local TOFU pin namespace. Pins are scoped per
+    // signed-in account, so multiple accounts on one browser do not share them.
+    const ownerUserId = state.stage === "authenticated" ? state.userId : null;
 
     useEffect(() => {
         if (state.stage === "unauthenticated") {
@@ -58,6 +62,277 @@ function FriendsContent() {
             router.replace("/auth/master-key");
         }
     }, [state.stage, state, router]);
+
+    /**
+     * Complete any outgoing handshake whose reply has arrived.
+     *
+     * The initiator cannot derive the shared secret until the responder accepts
+     * and posts its ephemeral key. Pending handshakes are stored locally, so we
+     * can finish them on the next visit.
+     */
+    const completePendingHandshakes = useCallback(async () => {
+        if (state.stage !== "authenticated" || !state.masterKey) return;
+        const masterKey = state.masterKey;
+
+        const {
+            listPendingHandshakes,
+            removePendingHandshake,
+            completeInitiatorHandshake,
+            storeSharedSecret,
+            storePendingHandshake,
+            resolvePendingHandshakeKey,
+            wrapPendingHandshakeKey,
+            syncSharedSecretsToServer,
+        } = await import("@/lib/crypto/friends");
+        const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+        const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+        const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
+
+        // Shared secrets created before upload retries existed must not remain
+        // local-only. Upload any missing wrapped copies before continuing.
+        try {
+            const synced = await syncSharedSecretsToServer(masterKey);
+            if (synced.failed > 0) {
+                console.warn(
+                    `${synced.failed} shared secret(s) could not be uploaded`,
+                );
+            }
+        } catch (err) {
+            console.warn("Failed to sync shared secrets to the server", err);
+        }
+
+        const pendingList = await listPendingHandshakes();
+        let outgoingRequests: FriendRequestOutgoingItem[] = [];
+        let outgoingAvailable = false;
+        try {
+            const res = await api.getOutgoingRequests(200);
+            outgoingRequests = res.requests;
+            outgoingAvailable = true;
+        } catch {
+            // Older server or a transient failure: keep local pending rows and
+            // do not prune anything based on an incomplete list.
+        }
+        if (pendingList.length === 0 && outgoingRequests.length === 0) return;
+
+        const myIdentity = await api.getCryptoIdentity();
+        const identity = await resolveIdentityFromWrapped(
+            masterKey,
+            myIdentity.private_keys_wrapped_by_master,
+        );
+        const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+        const outgoingById = new Map(
+            outgoingRequests.map((req) => [req.friend_request_id, req]),
+        );
+
+        // Never leave a handshake key only in this browser. Legacy pending rows
+        // stored the plaintext EK_A; wrap it and upload it now. Rows that already
+        // have a wrapped key but no server copy are retried here too.
+        if (outgoingAvailable) {
+            for (const pending of pendingList) {
+                const outgoing = outgoingById.get(pending.friendRequestId);
+                if (!outgoing) continue; // pruned below
+
+                if (pending.ephemeralPrivateKeyB64) {
+                    try {
+                        const wrapped = await wrapPendingHandshakeKey(
+                            masterKey,
+                            fromBase64(pending.ephemeralPrivateKeyB64),
+                        );
+                        await api.putPendingEphemeralKey(
+                            pending.friendRequestId,
+                            wrapped,
+                        );
+                        pending.wrappedEphemeralPrivateKey = wrapped;
+                        delete pending.ephemeralPrivateKeyB64;
+                        await storePendingHandshake(pending);
+                    } catch (err) {
+                        console.warn(
+                            "Failed to encrypt/upload legacy pending handshake",
+                            pending.friendRequestId,
+                            err,
+                        );
+                    }
+                } else if (
+                    pending.wrappedEphemeralPrivateKey &&
+                    !outgoing.has_wrapped_ephemeral_key
+                ) {
+                    try {
+                        await api.putPendingEphemeralKey(
+                            pending.friendRequestId,
+                            pending.wrappedEphemeralPrivateKey,
+                        );
+                    } catch (err) {
+                        console.warn(
+                            "Failed to upload wrapped pending handshake",
+                            pending.friendRequestId,
+                            err,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Restore outgoing handshakes that were started on another device (or
+        // before IndexedDB was cleared) from the wrapped key on the server.
+        const localIds = new Set(pendingList.map((p) => p.friendRequestId));
+        for (const outgoing of outgoingRequests) {
+            if (!outgoing.has_wrapped_ephemeral_key) continue;
+            if (localIds.has(outgoing.friend_request_id)) continue;
+
+            const createdAt = Date.parse(outgoing.created_at);
+            if (
+                Number.isFinite(createdAt) &&
+                Date.now() - createdAt > 30 * 24 * 60 * 60 * 1000
+            ) {
+                await api
+                    .deletePendingEphemeralKey(outgoing.friend_request_id)
+                    .catch(() => {});
+                continue;
+            }
+
+            try {
+                const keyRes = await api.getPendingEphemeralKey(
+                    outgoing.friend_request_id,
+                );
+                const recipientIdentity = await api.getUserIdentity(
+                    outgoing.to_user.user_id,
+                );
+                const restored = {
+                    friendRequestId: outgoing.friend_request_id,
+                    recipientUserId: outgoing.to_user.user_id,
+                    recipientDisplayName: outgoing.to_user.display_name,
+                    wrappedEphemeralPrivateKey: keyRes.wrapped_ephemeral_private_key,
+                    initiatorSigningPublicKeyB64: mySigningPkB64,
+                    recipientSigningPublicKeyB64:
+                        recipientIdentity.signing_public_key_b64,
+                    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+                };
+                await storePendingHandshake(restored);
+                pendingList.push(restored);
+                localIds.add(outgoing.friend_request_id);
+            } catch (err) {
+                const statusCode = (err as { statusCode?: number }).statusCode;
+                if (statusCode !== 404) {
+                    console.warn(
+                        "Failed to restore pending handshake",
+                        outgoing.friend_request_id,
+                        err,
+                    );
+                }
+            }
+        }
+
+        // Drop local pending rows whose request is no longer pending/active on
+        // the server (rejected, cancelled, or the friendship was removed).
+        // Skip this when the server list may have been truncated.
+        if (outgoingAvailable && outgoingRequests.length < 200) {
+            const outgoingIds = new Set(
+                outgoingRequests.map((req) => req.friend_request_id),
+            );
+            for (let i = pendingList.length - 1; i >= 0; i--) {
+                const pending = pendingList[i];
+                if (outgoingIds.has(pending.friendRequestId)) continue;
+                await removePendingHandshake(pending.friendRequestId);
+                pendingList.splice(i, 1);
+            }
+        }
+
+        for (const pending of pendingList) {
+            try {
+                if (Date.now() - pending.createdAt > 30 * 24 * 60 * 60 * 1000) {
+                    // Give up on requests that were never answered.
+                    await removePendingHandshake(pending.friendRequestId);
+                    await api
+                        .deletePendingEphemeralKey(pending.friendRequestId)
+                        .catch(() => {});
+                    continue;
+                }
+
+                const handshakeRes = await api.getHandshakeMessages(pending.friendRequestId);
+                const reply = handshakeRes.messages
+                    .map((m) => m.handshake_message)
+                    .find((h) => h.type === "handshake-v3" && Boolean(h.payload_cipher));
+                if (!reply?.payload_cipher) continue; // not accepted yet
+
+                let ephemeralPrivateKey: Uint8Array | null;
+                try {
+                    ephemeralPrivateKey = await resolvePendingHandshakeKey(
+                        masterKey,
+                        pending,
+                    );
+                } catch {
+                    // The local wrapped key may use a previous Master Key.
+                    // Drop it so the re-wrapped server copy can be restored on
+                    // the next load instead of blocking the handshake forever.
+                    await removePendingHandshake(pending.friendRequestId);
+                    continue;
+                }
+                if (!ephemeralPrivateKey) {
+                    console.warn(
+                        "Pending handshake has no usable ephemeral key",
+                        pending.friendRequestId,
+                    );
+                    continue;
+                }
+
+                const recipientIdentity = await api.getUserIdentity(pending.recipientUserId);
+                const sharedSecret = await completeInitiatorHandshake({
+                    initiatorSigningPublicKeyB64: pending.initiatorSigningPublicKeyB64,
+                    recipientSigningPublicKeyB64: recipientIdentity.signing_public_key_b64,
+                    initiatorAgreementPrivateKey: identity.keyAgreementKey.privateKey,
+                    initiatorEphemeralPrivateKey: ephemeralPrivateKey,
+                    recipientAgreementPublicKeyB64: recipientIdentity.key_agreement_public_key_b64,
+                    recipientEphemeralPublicKeyB64: reply.sender_ephemeral_public_key_b64,
+                    recipientPayloadCipher: reply.payload_cipher,
+                    recipientSignatureB64: reply.signature_b64,
+                });
+
+                const uploaded = await storeSharedSecret(
+                    pending.recipientUserId,
+                    sharedSecret,
+                    masterKey,
+                );
+                if (!uploaded) {
+                    // Keep the wrapped EK so a later load can retry. Do not
+                    // show the handshake as complete while the secret exists
+                    // only in memory.
+                    setError(t("friends.secret_upload_failed"));
+                    continue;
+                }
+
+                await removePendingHandshake(pending.friendRequestId);
+                await api
+                    .deletePendingEphemeralKey(pending.friendRequestId)
+                    .catch(() => {});
+
+                const words = await computeVerificationWords(
+                    pending.initiatorSigningPublicKeyB64,
+                    recipientIdentity.signing_public_key_b64,
+                    sharedSecret,
+                );
+                setVerifyModal({
+                    type: "view",
+                    userId: pending.recipientUserId,
+                    displayName:
+                        pending.recipientDisplayName ||
+                        recipientIdentity.display_name ||
+                        "User",
+                    words,
+                });
+            } catch (err) {
+                const statusCode = (err as { statusCode?: number }).statusCode;
+                if (statusCode === 404) {
+                    // Request was rejected/cancelled; stop tracking it.
+                    await removePendingHandshake(pending.friendRequestId);
+                    await api
+                        .deletePendingEphemeralKey(pending.friendRequestId)
+                        .catch(() => {});
+                } else {
+                    console.warn("Failed to complete pending handshake", pending.friendRequestId, err);
+                }
+            }
+        }
+    }, [state, t]);
 
     const loadData = useCallback(async () => {
         setLoading(true);
@@ -69,6 +344,7 @@ function FriendsContent() {
             ]);
             setFriends(friendsRes.friends || []);
             setRequests(requestsRes.requests || []);
+            await completePendingHandshakes();
         } catch (err) {
             if (err instanceof ApiOfflineError) {
                 setError(t("error.offline"));
@@ -76,7 +352,7 @@ function FriendsContent() {
         } finally {
             setLoading(false);
         }
-    }, [t]);
+    }, [t, completePendingHandshakes]);
 
     useEffect(() => {
         if (state.stage !== "authenticated") return;
@@ -104,7 +380,6 @@ function FriendsContent() {
         }
         setVerifyModal(null);
         setPendingAccept(null);
-        setPendingSend(null);
         setVerifyLoading(false);
     }, [verifyModal]);
 
@@ -114,20 +389,32 @@ function FriendsContent() {
         setError(null);
 
         try {
-            if (verifyModal.type === "send" && pendingSend) {
-                await api.sendRequest(pendingSend.payload);
-                setSearchResults((prev) =>
-                    prev?.filter((u) => u.user_id !== pendingSend.userId) || null,
-                );
-                setError(t("friends.friend_request_sent", { name: pendingSend.displayName }));
-            } else if (verifyModal.type === "accept" && pendingAccept) {
-                const sodium = (await import("libsodium-wrappers-sumo")).default;
-                await sodium.ready;
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            const {
+                markIdentityVerified,
+                trustChangedIdentity,
+            } = await import("@/lib/crypto/identityPin");
+
+            if (verifyModal.type === "view") {
+                // The user just confirmed the six words for an existing friend.
+                await markIdentityVerified(ownerUserId, verifyModal.userId);
+                return;
+            }
+
+            if (verifyModal.type === "accept" && pendingAccept) {
+                if (pendingAccept.identityChanged) {
+                    await trustChangedIdentity(ownerUserId, pendingAccept.senderIdentity);
+                } else {
+                    await markIdentityVerified(ownerUserId, pendingAccept.userId);
+                }
 
                 // Post reply handshake message
                 await api.postHandshakeMessage(pendingAccept.requestId, {
-                    type: "handshake-v1",
-                    sender_identity_version: 1,
+                    type: "handshake-v3",
+                    sender_identity_version: pendingAccept.senderIdentityVersion,
                     sender_ephemeral_public_key_b64: pendingAccept.replyEphemeralPubB64,
                     payload_cipher: pendingAccept.replyCipher,
                     signature_b64: pendingAccept.replySignatureB64,
@@ -146,253 +433,251 @@ function FriendsContent() {
         } finally {
             setVerifyModal(null);
             setPendingAccept(null);
-            setPendingSend(null);
             setVerifyLoading(false);
         }
-    }, [verifyModal, pendingSend, pendingAccept, loadData, t]);
+    }, [verifyModal, pendingAccept, loadData, t, ownerUserId]);
 
-    // ── Accept (Phase 1: compute shared secret, show verification) ─────
+    // ── Accept (responder step: verify, derive secret, show verification) ─────
 
     const handleAccept = useCallback(async (requestId: string, fromUserId: string) => {
         setAcceptingId(requestId);
         setError(null);
         try {
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
             const handshakeRes = await api.getHandshakeMessages(requestId);
-            const incomingMsg = handshakeRes.messages.find(m => m.direction === "incoming");
-            if (!incomingMsg || state.stage !== "authenticated" || !state.masterKey) {
+            if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Missing handshake data or master key");
             }
+            const masterKey = state.masterKey;
 
-            const {
-                performReceiverKeyAgreement,
-                generateEphemeralKeyPair,
-                encryptWithSharedSecret,
-                storeSharedSecret,
-            } = await import("@/lib/crypto/friends");
+            const { acceptResponderHandshake, storeSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
-            const { unwrapPrekeyPrivateKey } = await import("@/lib/crypto/prekeys");
             const { toBase64 } = await import("@/lib/crypto/utils");
 
+            // The initiator's initial message is the incoming v3 message with no
+            // payload: the secret cannot exist until we reply.
+            const initial = handshakeRes.messages
+                .filter((m) => m.direction === "incoming")
+                .map((m) => m.handshake_message)
+                .find((h) => h.type === "handshake-v3" && !h.payload_cipher);
+            if (!initial) {
+                throw new Error("找不到對方的交握訊息");
+            }
+
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
-            // The identity key pair is randomly generated once and must NOT be
-            // re-derived from the master key, otherwise handshake signatures and DH
-            // secrets break.
             const myIdentity = await api.getCryptoIdentity();
             const identity = await resolveIdentityFromWrapped(
-                state.masterKey,
+                masterKey,
                 myIdentity.private_keys_wrapped_by_master,
             );
-            const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
-            const signingPrivateKey = identity.signingKey.privateKey;
+            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
-            // Get sender's identity public keys
+            // Get the initiator's identity public keys from the server.
             const senderIdentity = await api.getUserIdentity(fromUserId);
-            const h = incomingMsg.handshake_message;
 
-            // If the sender claimed one of our prekeys, fetch its private half from the
-            // append-only server store so we can mirror the X3DH quadruple DH. Missing
-            // (e.g. generated on another device that never uploaded it) → fall back to
-            // the legacy single DH.
-            let prekeyPrivateKey: Uint8Array | undefined;
-            if (h.recipient_prekey_id != null) {
-                try {
-                    const wrapped = await api.getPrekeyPrivateKey(h.recipient_prekey_id);
-                    prekeyPrivateKey = await unwrapPrekeyPrivateKey(state.masterKey, wrapped);
-                } catch (err) {
-                    console.warn(
-                        `Prekey ${h.recipient_prekey_id} was claimed but its private key could not be fetched; falling back to identity-key DH.`,
-                        err,
-                    );
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            const result = await acceptResponderHandshake({
+                initiatorSigningPublicKeyB64: senderIdentity.signing_public_key_b64,
+                initiatorAgreementPublicKeyB64: senderIdentity.key_agreement_public_key_b64,
+                initiatorEphemeralPublicKeyB64: initial.sender_ephemeral_public_key_b64,
+                initiatorSignatureB64: initial.signature_b64,
+                recipientSigningPublicKeyB64: mySigningPkB64,
+                recipientSigningPrivateKey: identity.signingKey.privateKey,
+                recipientAgreementPrivateKey: identity.keyAgreementKey.privateKey,
+            });
+
+            // Local TOFU: compare the sender's long-lived keys with the pin from
+            // the first time this device saw them. This runs after the handshake
+            // signature is verified, so we never pin an identity that did not
+            // authenticate the handshake. A mismatch is not fatal yet — the new
+            // safety code is still shown for out-of-band verification, but the pin
+            // is only overwritten after the user confirms it.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+
+            let identityChanged = false;
+            let oldFingerprint: string | undefined;
+            let newFingerprint: string | undefined;
+            try {
+                await pinOrVerifyIdentity(ownerUserId, senderIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    identityChanged = true;
+                    oldFingerprint = await fingerprintPin(err.pinned);
+                    newFingerprint = await fingerprintIdentity(err.current);
+                } else {
+                    throw err;
                 }
             }
 
-            // Perform receiver-side key agreement: derive shared secret
-            const sharedSecret = await performReceiverKeyAgreement(
-                keyAgreementPrivateKey,
-                h.sender_ephemeral_public_key_b64,
-                h.signature_b64,
-                senderIdentity.signing_public_key_b64,
-                senderIdentity.key_agreement_public_key_b64,
-                prekeyPrivateKey,
+            // Upload the wrapped shared secret before continuing. If this
+            // fails, abort instead of leaving a local-only shared secret.
+            const uploaded = await storeSharedSecret(
+                fromUserId,
+                result.sharedSecret,
+                masterKey,
             );
-
-            // Store shared secret locally AND upload wrapped copy to server
-            await storeSharedSecret(fromUserId, sharedSecret, state.masterKey);
-
-            // Compute verification words
-            const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
+            if (!uploaded) {
+                throw new Error(t("friends.secret_upload_failed"));
+            }
 
             const words = await computeVerificationWords(
                 mySigningPkB64,
                 senderIdentity.signing_public_key_b64,
-                sharedSecret,
+                result.sharedSecret,
             );
 
-            // Generate our own ephemeral key pair for the reply handshake
-            const replyEphemeral = await generateEphemeralKeyPair();
-
-            // Encrypt a reply greeting with the shared secret to prove possession
-            const replyGreeting = JSON.stringify({
-                type: "handshake-v1",
-                timestamp: Date.now(),
-            });
-            const replyCipher = await encryptWithSharedSecret(
-                sharedSecret,
-                sodium.from_string(replyGreeting),
-            );
-
-            // Sign our reply ephemeral public key with our Ed25519 signing key
-            const replyEphemeralPubB64 = sodium.to_base64(
-                replyEphemeral.publicKey,
-                sodium.base64_variants.ORIGINAL,
-            );
-            const replySignature = sodium.crypto_sign_detached(
-                replyEphemeral.publicKey,
-                signingPrivateKey,
-            );
-            const replySignatureB64 = sodium.to_base64(
-                replySignature,
-                sodium.base64_variants.ORIGINAL,
-            );
-
-            // Store pending accept data and show verification modal
-            const displayName = incomingMsg.handshake_message.type === "handshake-v1"
-                ? senderIdentity.display_name || "User"
-                : "User";
+            const displayName = senderIdentity.display_name || "User";
             setPendingAccept({
                 requestId,
                 userId: fromUserId,
                 displayName,
-                replyEphemeralPubB64,
-                replyCipher,
-                replySignatureB64,
+                replyEphemeralPubB64: result.ephemeralPublicKeyB64,
+                replyCipher: result.payloadCipher,
+                replySignatureB64: result.signatureB64,
+                senderIdentityVersion: myIdentity.identity_version,
+                identityChanged,
+                senderIdentity,
             });
             setVerifyModal({
                 type: "accept",
                 userId: fromUserId,
                 displayName,
                 words,
+                identityChanged,
+                oldFingerprint,
+                newFingerprint,
             });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to compute shared secret");
         } finally {
             setAcceptingId(null);
         }
-    }, [state]);
+    }, [state, ownerUserId, t]);
 
-    // ── Send Friend Request (Phase 1: compute, show verification) ──────
+    // ── Send Friend Request (initiator step 1) ─────────────────────────
 
     const handleAddFriend = useCallback(async (userId: string) => {
         setAddingFriend(userId);
         setError(null);
         try {
-            // Claim one of the recipient's one-time prekeys. This atomically marks it
-            // as used on the server so it is never handed out twice.
-            // If the recipient has no prekeys left we fall back to the legacy single-DH
-            // handshake (no forward secrecy on their side, but still functional).
-            let recipientPrekeyPublicKeyB64: string | undefined;
-            let recipientPrekeyId: number | undefined;
-            let recipientIdentity;
-            try {
-                const claimed = await api.claimPrekey(userId);
-                recipientIdentity = claimed;
-                if (claimed.one_time_prekey?.public_key_b64) {
-                    recipientPrekeyPublicKeyB64 = claimed.one_time_prekey.public_key_b64;
-                    recipientPrekeyId = claimed.one_time_prekey.prekey_id;
-                }
-            } catch {
-                // No prekeys available (or claim failed) → fall back to identity-key DH
-                recipientIdentity = await api.getUserIdentity(userId);
-            }
-
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
-            const { performSenderKeyAgreement, storeSharedSecret } = await import("@/lib/crypto/friends");
-            const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
+            const {
+                startInitiatorHandshake,
+                storePendingHandshake,
+                wrapPendingHandshakeKey,
+            } = await import("@/lib/crypto/friends");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
-            const { toBase64 } = await import("@/lib/crypto/utils");
+            const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required for key agreement");
             }
+            const masterKey = state.masterKey;
 
-            // Resolve our long-lived identity keys from the master-key-wrapped bundle.
-            // Must NOT be re-derived from the master key (see identity.ts).
+            // Fetch the recipient's long-lived public identity. There are no
+            // prekeys to claim: the responder will contribute its ephemeral key
+            // when it accepts.
+            const recipientIdentity = await api.getUserIdentity(userId);
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
+
+            // Local TOFU: a changed identity is a hard stop on the send path
+            // because we cannot show a new safety code until the reply arrives.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+            try {
+                await pinOrVerifyIdentity(ownerUserId, recipientIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    const oldFp = await fingerprintPin(err.pinned);
+                    const newFp = await fingerprintIdentity(err.current);
+                    throw new Error(
+                        t("friends.identity_changed_view", {
+                            name: recipientIdentity.display_name || "User",
+                            oldFingerprint: oldFp,
+                            newFingerprint: newFp,
+                        }),
+                    );
+                }
+                throw err;
+            }
+
             const myIdentity = await api.getCryptoIdentity();
             const identity = await resolveIdentityFromWrapped(
-                state.masterKey,
+                masterKey,
                 myIdentity.private_keys_wrapped_by_master,
             );
-            const keyAgreementPrivateKey = identity.keyAgreementKey.privateKey;
-            const signingPrivateKey = identity.signingKey.privateKey;
-
-            // X3DH key agreement. When a prekey was claimed this performs the full
-            // quadruple DH; otherwise it degrades to the legacy single DH.
-            const { ephemeralPublicKeyB64, payloadCipher, signatureB64, sharedSecret } =
-                await performSenderKeyAgreement(
-                    keyAgreementPrivateKey,
-                    signingPrivateKey,
-                    recipientIdentity.key_agreement_public_key_b64,
-                    recipientPrekeyPublicKeyB64,
-                );
-
-            // Store shared secret locally AND upload wrapped copy to server
-            await storeSharedSecret(userId, sharedSecret, state.masterKey);
-
-            // Compute verification words
             const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
-            const words = await computeVerificationWords(
-                mySigningPkB64,
-                recipientIdentity.signing_public_key_b64,
-                sharedSecret,
+            const started = await startInitiatorHandshake({
+                initiatorSigningPublicKeyB64: mySigningPkB64,
+                initiatorSigningPrivateKey: identity.signingKey.privateKey,
+                recipientSigningPublicKeyB64: recipientIdentity.signing_public_key_b64,
+            });
+
+            const user = searchResults?.find((u) => u.user_id === userId);
+            const displayName =
+                user?.display_name ||
+                recipientIdentity.display_name ||
+                recipientIdentity.signing_public_key_b64.slice(0, 8);
+
+            const wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
+                masterKey,
+                fromBase64(started.ephemeralPrivateKeyB64),
             );
 
-            // Build payload (will be sent on confirm)
-            const payload: import("@/lib/api").CreateFriendRequestRequest = {
+            const res = await api.sendRequest({
                 to_user_id: userId,
-                using_prekey: {
-                    // Real claimed prekey id, or 1 as a legacy placeholder when none was available
-                    prekey_id: recipientPrekeyId ?? 1,
-                    recipient_identity_version: recipientIdentity.identity_version,
-                },
                 handshake_message: {
-                    type: "handshake-v1",
-                    sender_identity_version: 1,
-                    // Tells the receiver which of THEIR prekeys to use for the DH
-                    recipient_prekey_id: recipientPrekeyId ?? null,
-                    sender_ephemeral_public_key_b64: ephemeralPublicKeyB64,
-                    payload_cipher: payloadCipher,
-                    signature_b64: signatureB64,
+                    type: "handshake-v3",
+                    sender_identity_version: myIdentity.identity_version,
+                    sender_ephemeral_public_key_b64: started.ephemeralPublicKeyB64,
+                    signature_b64: started.signatureB64,
                 },
-            };
+                wrapped_ephemeral_private_key: wrappedEphemeralPrivateKey,
+            });
 
-            // Get display name from search results
-            const user = searchResults?.find((u) => u.user_id === userId);
-            const displayName = user?.display_name || recipientIdentity.signing_public_key_b64.slice(0, 8);
+            // Keep the wrapped ephemeral private key until the responder replies.
+            // The plaintext key never touches IndexedDB; a copy also lives on the
+            // server so this handshake can be finished on another device.
+            await storePendingHandshake({
+                friendRequestId: res.friend_request_id,
+                recipientUserId: userId,
+                recipientDisplayName: displayName,
+                wrappedEphemeralPrivateKey,
+                initiatorSigningPublicKeyB64: mySigningPkB64,
+                recipientSigningPublicKeyB64: recipientIdentity.signing_public_key_b64,
+                createdAt: Date.now(),
+            });
 
-            setPendingSend({ userId, displayName, payload });
-            setVerifyModal({ type: "send", userId, displayName, words });
+            setSearchResults((prev) =>
+                prev?.filter((u) => u.user_id !== userId) || null,
+            );
+            setError(t("friends.friend_request_sent", { name: displayName }));
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to send friend request");
         } finally {
             setAddingFriend(null);
         }
-    }, [state, searchResults]);
+    }, [state, ownerUserId, searchResults, t]);
 
     // ── View Security Code (for existing friends) ─────────────────────
 
     const handleShowSecurityCode = useCallback(async (userId: string, displayName: string) => {
         setError(null);
         try {
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-
             const { loadSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
@@ -413,46 +698,57 @@ function FriendsContent() {
             // Get friend's identity from server
             const friendIdentity = await api.getUserIdentity(userId);
 
-            // Try to load stored shared secret (may not exist for old friendships)
-            const sharedSecret = await loadSharedSecret(userId, state.masterKey);
-
-            let words: string[];
-            if (sharedSecret) {
-                // Full verification with shared secret (new friendships)
-                words = await computeVerificationWords(
-                    mySigningPkB64,
-                    friendIdentity.signing_public_key_b64,
-                    sharedSecret,
-                );
-            } else {
-                // Fallback: only use identity keys (old friendships)
-                // Hash = SHA256(sort(my_pk, their_pk)), still detects key tampering
-                const { fromBase64 } = await import("@/lib/crypto/utils");
-                const myPk = fromBase64(mySigningPkB64);
-                const theirPk = fromBase64(friendIdentity.signing_public_key_b64);
-                // Simple byte comparison for deterministic ordering
-                const input = new Uint8Array(64);
-                const cmp = myPk[0] - theirPk[0] || myPk[1] - theirPk[1] || myPk[2] - theirPk[2];
-                if (cmp <= 0) {
-                    input.set(myPk, 0);
-                    input.set(theirPk, 32);
-                } else {
-                    input.set(theirPk, 0);
-                    input.set(myPk, 32);
-                }
-                const hash = sodium.crypto_generichash(32, input, null);
-                const { WORD_LIST } = await import("@/lib/crypto/verifyFriend");
-                words = [];
-                for (let i = 0; i < 6; i++) {
-                    words.push(WORD_LIST[hash[i]]);
-                }
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
             }
+
+            // A changed identity makes the stored shared secret (and therefore
+            // the old safety code) invalid. Block the view instead of showing a
+            // code that cannot be meaningfully compared.
+            const {
+                pinOrVerifyIdentity,
+                IdentityKeyChangedError,
+                fingerprintIdentity,
+                fingerprintPin,
+            } = await import("@/lib/crypto/identityPin");
+            try {
+                await pinOrVerifyIdentity(ownerUserId, friendIdentity);
+            } catch (err) {
+                if (err instanceof IdentityKeyChangedError) {
+                    const oldFp = await fingerprintPin(err.pinned);
+                    const newFp = await fingerprintIdentity(err.current);
+                    throw new Error(
+                        t("friends.identity_changed_view", {
+                            name: displayName,
+                            oldFingerprint: oldFp,
+                            newFingerprint: newFp,
+                        }),
+                    );
+                }
+                throw err;
+            }
+
+            // The safety code MUST include the shared secret. A public-keys-only
+            // fallback produces different words from the ones shown during the
+            // handshake, which is worse than showing no code at all.
+            const sharedSecret = await loadSharedSecret(userId, state.masterKey);
+            if (!sharedSecret) {
+                throw new Error(
+                    "此裝置沒有這位好友的 shared secret，無法顯示安全碼。請重新建立好友關係以重新產生。",
+                );
+            }
+
+            const words = await computeVerificationWords(
+                mySigningPkB64,
+                friendIdentity.signing_public_key_b64,
+                sharedSecret,
+            );
 
             setVerifyModal({ type: "view", userId, displayName, words });
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to compute security code");
         }
-    }, [state]);
+    }, [state, ownerUserId, t]);
 
     const handleReject = async (requestId: string) => {
         try {
@@ -513,14 +809,14 @@ function FriendsContent() {
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
-            <div className="flex flex-1 items-center justify-center min-h-screen">
+            <div data-testid="friends-loading" className="flex flex-1 items-center justify-center min-h-screen">
                 <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
             </div>
         );
     }
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="friends-page" className="min-h-screen">
             <div className="psychedelic-bg text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <h1 className="text-3xl font-bold">{t("friends.title")}</h1>
@@ -529,7 +825,7 @@ function FriendsContent() {
 
             <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
                 {error && (
-                    <div className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300" role="alert">
+                    <div data-testid="friends-error" className="mb-6 p-4 rounded-xl text-sm font-medium bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 text-red-700 dark:text-red-300" role="alert">
                         {error}
                     </div>
                 )}
@@ -540,6 +836,7 @@ function FriendsContent() {
                         <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-zinc-400" />
                         <input
                             type="email"
+                            data-testid="friends-search-input"
                             value={searchQuery}
                             onChange={(e) => setSearchQuery(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") handleSearch(); }}
@@ -551,6 +848,7 @@ function FriendsContent() {
                     <Button
                         variant="primary"
                         size="sm"
+                        data-testid="friends-search-button"
                         onClick={handleSearch}
                         loading={searching}
                         leftIcon={<Search className="h-4 w-4" />}
@@ -561,18 +859,19 @@ function FriendsContent() {
 
                 {/* Search Results */}
                 {searchResults !== null && (
-                    <div className="mb-8">
+                    <div data-testid="friends-search-results" className="mb-8">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                             <UserPlus className="h-5 w-5 text-green-500" />
                             {t("friends.search_results")}
                         </h2>
                         {searchResults.length === 0 ? (
-                            <p className="text-zinc-500 dark:text-zinc-400 text-center py-6">{t("friends.no_users_found")}</p>
+                            <p data-testid="friends-search-empty" className="text-zinc-500 dark:text-zinc-400 text-center py-6">{t("friends.no_users_found")}</p>
                         ) : (
                             <div className="space-y-3">
                                 {searchResults.map((user) => (
                                     <div
                                         key={user.user_id}
+                                        data-testid={`friends-search-result-${user.user_id}`}
                                         className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow"
                                     >
                                         <div className="flex items-center gap-3">
@@ -587,6 +886,7 @@ function FriendsContent() {
                                         <Button
                                             variant="primary"
                                             size="sm"
+                                            data-testid={`friends-add-friend-button-${user.user_id}`}
                                             leftIcon={<UserPlus className="h-4 w-4" />}
                                             onClick={() => handleAddFriend(user.user_id)}
                                             loading={addingFriend === user.user_id}
@@ -602,7 +902,7 @@ function FriendsContent() {
 
                 {/* Incoming Requests */}
                 {requests.length > 0 && (
-                    <div className="mb-12">
+                    <div data-testid="friends-incoming-requests" className="mb-12">
                         <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                             <MessageCircle className="h-5 w-5 text-pink-500" />
                             {t("friends.incoming_requests")}
@@ -614,6 +914,7 @@ function FriendsContent() {
                             {requests.map((req) => (
                                 <div
                                     key={req.friend_request_id}
+                                    data-testid={`friends-incoming-request-${req.friend_request_id}`}
                                     className="flex items-center justify-between bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow"
                                 >
                                     <div className="flex items-center gap-3">
@@ -632,6 +933,7 @@ function FriendsContent() {
                                         <Button
                                             variant="primary"
                                             size="sm"
+                                            data-testid={`friends-accept-request-button-${req.friend_request_id}`}
                                             onClick={() => handleAccept(req.friend_request_id, req.from_user.user_id)}
                                             loading={acceptingId === req.friend_request_id}
                                             leftIcon={<Check className="h-4 w-4" />}
@@ -641,6 +943,7 @@ function FriendsContent() {
                                         <Button
                                             variant="ghost"
                                             size="sm"
+                                            data-testid={`friends-reject-request-button-${req.friend_request_id}`}
                                             onClick={() => handleReject(req.friend_request_id)}
                                             leftIcon={<XIcon className="h-4 w-4" />}
                                         >
@@ -654,7 +957,7 @@ function FriendsContent() {
                 )}
 
                 {/* Friend List */}
-                <div>
+                <div data-testid="friends-list-section">
                     <h2 className="text-xl font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                         <Users className="h-5 w-5 text-purple-500" />
                         {t("friends.friend_list")}
@@ -664,21 +967,22 @@ function FriendsContent() {
                     </h2>
 
                     {loading ? (
-                        <div className="flex justify-center py-8">
+                        <div data-testid="friends-list-loading" className="flex justify-center py-8">
                             <div className="h-8 w-8 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                         </div>
                     ) : filteredFriends.length === 0 ? (
-                        <div className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
+                        <div data-testid="friends-empty-state" className="text-center py-12 bg-white dark:bg-zinc-900 rounded-2xl psychedelic-border">
                             <Users className="h-16 w-16 text-zinc-300 dark:text-zinc-600 mx-auto mb-4" />
                             <p className="text-zinc-500 dark:text-zinc-400 text-lg mb-4">
                                 {searchQuery ? t("friends.no_matching") : t("friends.no_friends")}
                             </p>
                         </div>
                     ) : (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div data-testid="friends-list" className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
                             {filteredFriends.map((f) => (
                                 <div
                                     key={f.friendship_id}
+                                    data-testid={`friend-card-${f.friendship_id}`}
                                     className="bg-white dark:bg-zinc-900 rounded-xl p-4 psychedelic-border psychedelic-glow hover:scale-[1.01] transition-all"
                                 >
                                     <div className="flex items-start justify-between">
@@ -696,6 +1000,7 @@ function FriendsContent() {
                                         <div className="flex items-center gap-1 shrink-0">
                                             <button
                                                 onClick={() => handleShowSecurityCode(f.user.user_id, f.user.display_name)}
+                                                data-testid={`friend-security-code-button-${f.user.user_id}`}
                                                 className="p-2 text-zinc-400 hover:text-purple-500 transition-colors rounded-lg hover:bg-purple-50 dark:hover:bg-purple-900/20"
                                                 aria-label={t("friends.security_code")}
                                                 title={t("friends.show_security_code")}
@@ -704,6 +1009,7 @@ function FriendsContent() {
                                             </button>
                                             <button
                                                 onClick={() => setRemoveConfirm(f.friendship_id)}
+                                                data-testid={`friend-remove-button-${f.friendship_id}`}
                                                 className="p-2 text-zinc-400 hover:text-red-500 transition-colors rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
                                                 aria-label={t("friends.remove")}
                                             >
@@ -725,6 +1031,9 @@ function FriendsContent() {
                 words={verifyModal?.words || []}
                 loading={verifyLoading}
                 readonly={verifyModal?.type === "view"}
+                identityChanged={verifyModal?.identityChanged}
+                oldFingerprint={verifyModal?.oldFingerprint}
+                newFingerprint={verifyModal?.newFingerprint}
                 onConfirm={handleVerifyConfirm}
                 onCancel={handleVerifyCancel}
             />
@@ -737,6 +1046,7 @@ function FriendsContent() {
                 title={t("friends.remove")}
                 message={t("friends.remove_confirm")}
                 confirmLabel={t("friends.remove")}
+                testId="friends-remove-confirm-modal"
             />
         </div>
     );
@@ -746,7 +1056,7 @@ export default function FriendsPage() {
     return (
         <Suspense
             fallback={
-                <div className="flex flex-1 items-center justify-center min-h-screen">
+                <div data-testid="friends-suspense-loading" className="flex flex-1 items-center justify-center min-h-screen">
                     <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                 </div>
             }

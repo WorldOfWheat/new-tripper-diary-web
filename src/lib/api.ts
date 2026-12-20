@@ -58,6 +58,10 @@ export class ApiOfflineError extends Error {
 function redirectToLogin() {
   if (typeof window !== "undefined") {
     secureStorage.clear().catch(() => { });
+    // The local full-text index holds decrypted content; drop it with the session.
+    import("@/lib/searchIndex")
+      .then(({ clearSearchIndex }) => clearSearchIndex())
+      .catch(() => { });
   }
   // Use window.location to force full page reload and reset all React state
   if (typeof window !== "undefined" && !window.location.pathname.startsWith("/auth/login")) {
@@ -152,8 +156,10 @@ export async function computeSha256Base64(bytes: Uint8Array): Promise<string> {
 // ---------------------------------------------------------------------------
 
 // Auth
+export type OAuthProviderName = 'google' | 'github' | 'oidc';
+
 export interface OAuthProvider {
-  provider: 'google' | 'github' | 'keycloak';
+  provider: OAuthProviderName;
   auth_url: string;
 }
 
@@ -163,7 +169,7 @@ export interface OAuthProvidersResponse {
 }
 
 export interface OAuthCallbackRequest {
-  provider: 'google' | 'github' | 'keycloak';
+  provider: OAuthProviderName;
   code: string;
   redirect_uri: string;
   state: string;
@@ -262,61 +268,13 @@ export interface CryptoIdentityResponse {
   device_label: string;
 }
 
-// Prekeys
-export interface Prekey {
-  prekey_id: number;
-  public_key_b64: string;
-  signature_b64: string;
-}
-
-export interface UploadPrekeysRequest {
-  identity_version: number;
-  prekeys: Prekey[];
-}
-
-export interface UploadPrekeysResponse {
-  accepted: number;
-}
-
-export interface PrekeyStatusResponse {
-  remaining_one_time_prekeys: number;
-  last_uploaded_at?: string | null;
-}
-
-export interface ClaimPrekeyRequest {
-  user_id: string;
-}
-
-export interface ClaimPrekeyResponse {
+// User identity (public keys only; no prekeys)
+export interface UserIdentityResponse {
   user_id: string;
   identity_version: number;
   signing_public_key_b64: string;
   key_agreement_public_key_b64: string;
-  one_time_prekey: Prekey;
-  /** Present on the identity endpoint; absent on the claim endpoint. */
-  display_name?: string;
-}
-
-/** A single prekey private key, wrapped by the owner's Master Key. */
-export interface WrappedPrekeyPrivateKey {
-  prekey_id: number;
-  ciphertext_b64: string;
-  alg: string;
-  nonce_b64: string;
-  version: number;
-}
-
-export interface UploadPrekeyPrivateKeysRequest {
-  prekeys: WrappedPrekeyPrivateKey[];
-}
-
-export interface UploadPrekeyPrivateKeysResponse {
-  accepted: number;
-  skipped: number;
-}
-
-export interface ListPrekeyPrivateKeysResponse {
-  prekeys: WrappedPrekeyPrivateKey[];
+  display_name?: string | null;
 }
 
 // Entries
@@ -325,9 +283,20 @@ export interface ApiEntrySummary {
   title: string;
   starred: boolean;
   occurred_on: string;
+  visibility?: string;
   word_count?: number;
+  tags?: string[];
   created_at: string;
   updated_at: string;
+}
+
+export interface TagCount {
+  name: string;
+  count: number;
+}
+
+export interface ListTagsResponse {
+  tags: TagCount[];
 }
 
 export interface ListEntriesResponse {
@@ -341,6 +310,8 @@ export interface ApiEntryDetail {
   starred: boolean;
   occurred_on: string;
   visibility?: string;
+  word_count?: number;
+  tags?: string[];
   created_at: string;
   updated_at: string;
   /** Present when the entry belongs to another user (shared/friend entry). */
@@ -360,6 +331,7 @@ export interface CreateEntryRequest {
   starred: boolean;
   occurred_on: string;
   visibility: 'private' | 'friends' | 'public';
+  tags?: string[];
   entry_key_wrapped_by_master?: CipherEnvelope | null;
   payload_manifest_cipher?: CipherEnvelope | null;
   payload_objects: { text_object_id: string; image_object_ids: string[] };
@@ -376,6 +348,7 @@ export interface PatchEntryRequest {
   starred?: boolean | null;
   occurred_on?: string | null;
   visibility?: 'private' | 'friends' | 'public' | null;
+  tags?: string[] | null;
 }
 
 export interface ReplaceEntryPayloadRequest {
@@ -392,6 +365,7 @@ export interface ListEntriesParams {
   from?: string | null;
   to?: string | null;
   starred?: boolean | null;
+  tag?: string | null;
   sort?: 'occurred_on_desc' | 'occurred_on_asc' | string;
   limit?: number;
   cursor?: string | null;
@@ -454,24 +428,20 @@ export interface PresignDownloadResponse {
 
 // Friends
 export interface FriendHandshakeMessage {
-  type: 'handshake-v1';
+  type: 'handshake-v3';
   sender_identity_version: number;
-  /** The recipient's one-time prekey the sender claimed. Absent for legacy handshakes. */
-  recipient_prekey_id?: number | null;
+  /** The sender's ephemeral X25519 public key for this handshake step. */
   sender_ephemeral_public_key_b64: string;
-  payload_cipher: CipherEnvelope;
+  /** Present on the responder's reply; absent on the initial request. */
+  payload_cipher?: CipherEnvelope | null;
   signature_b64: string;
-}
-
-export interface UsingPrekey {
-  prekey_id: number;
-  recipient_identity_version: number;
 }
 
 export interface CreateFriendRequestRequest {
   to_user_id: string;
-  using_prekey: UsingPrekey;
   handshake_message: FriendHandshakeMessage;
+  /** The initiator's ephemeral private key, wrapped by the Master Key. */
+  wrapped_ephemeral_private_key?: CipherEnvelope | null;
 }
 
 export interface CreateFriendRequestResponse {
@@ -490,6 +460,23 @@ export interface FriendRequestIncomingItem {
 export interface ListIncomingFriendRequestsResponse {
   requests: FriendRequestIncomingItem[];
   next_cursor?: string | null;
+}
+
+export interface FriendRequestOutgoingItem {
+  friend_request_id: string;
+  to_user: UserSummary;
+  status: 'pending' | 'active' | 'rejected' | 'cancelled';
+  created_at: string;
+  has_wrapped_ephemeral_key: boolean;
+}
+
+export interface ListOutgoingFriendRequestsResponse {
+  requests: FriendRequestOutgoingItem[];
+  next_cursor?: string | null;
+}
+
+export interface WrappedEphemeralKeyResponse {
+  wrapped_ephemeral_private_key: CipherEnvelope;
 }
 
 export interface HandshakeMessageItem {
@@ -826,11 +813,12 @@ export const api = {
       nonce_b64: string;
       version: number;
     }[];
-    prekey_private_keys?: {
-      prekey_id: number;
+    pending_handshake_keys?: {
+      friend_request_id: string;
       ciphertext_b64: string;
       alg: string;
       nonce_b64: string;
+      aad_b64?: string | null;
       version: number;
     }[];
   }): Promise<StatusOk> => {
@@ -840,60 +828,14 @@ export const api = {
     });
   },
 
-  // ── Prekeys ─────────────────────────────────────────────────────────────
+    // ── User identity ───────────────────────────────────────────────────────
 
-  /** Upload a batch of prekeys */
-  uploadPrekeys: async (payload: UploadPrekeysRequest): Promise<UploadPrekeysResponse> => {
-    return request('/me/prekeys', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
+    /** Get another user's public crypto identity (signing + agreement keys). */
+    getUserIdentity: async (userId: string): Promise<UserIdentityResponse> => {
+        return request(`/identity/${userId}`);
+    },
 
-  /** Get current prekey pool status */
-  getPrekeyStatus: async (): Promise<PrekeyStatusResponse> => {
-    return request('/me/prekeys/status');
-  },
-
-  /** Claim a one-time prekey for a user */
-  claimPrekey: async (userId: string): Promise<ClaimPrekeyResponse> => {
-    return request('/prekeys/claim', {
-      method: 'POST',
-      body: JSON.stringify({ user_id: userId } satisfies ClaimPrekeyRequest),
-    });
-  },
-
-  /** Get a user's crypto identity without claiming a prekey */
-  getUserIdentity: async (userId: string): Promise<ClaimPrekeyResponse> => {
-    return request(`/prekeys/identity/${userId}`);
-  },
-
-  /**
-   * Append wrapped prekey private keys.
-   *
-   * APPEND-ONLY: re-uploading an existing prekey_id is a no-op, so this is safe
-   * to call concurrently from multiple devices without clobbering each other.
-   */
-  uploadPrekeyPrivateKeys: async (
-    payload: UploadPrekeyPrivateKeysRequest,
-  ): Promise<UploadPrekeyPrivateKeysResponse> => {
-    return request('/me/prekey-private-keys', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    });
-  },
-
-  /** Fetch ONE wrapped prekey private key by id (owner only). */
-  getPrekeyPrivateKey: async (prekeyId: number): Promise<WrappedPrekeyPrivateKey> => {
-    return request(`/me/prekey-private-keys/${prekeyId}`);
-  },
-
-  /** List ALL wrapped prekey private keys owned by the caller (owner only). */
-  listPrekeyPrivateKeys: async (): Promise<ListPrekeyPrivateKeysResponse> => {
-    return request('/me/prekey-private-keys');
-  },
-
-  // ── Entries ─────────────────────────────────────────────────────────────
+    // ── Entries ─────────────────────────────────────────────────────────────
 
   /** List entries with optional filters */
   getEntries: async (params: ListEntriesParams = {}): Promise<ListEntriesResponse> => {
@@ -901,6 +843,7 @@ export const api = {
     if (params.from) searchParams.set('from', params.from);
     if (params.to) searchParams.set('to', params.to);
     if (params.starred !== undefined && params.starred !== null) searchParams.set('starred', String(params.starred));
+    if (params.tag) searchParams.set('tag', params.tag);
     if (params.sort) searchParams.set('sort', params.sort);
     if (params.limit) searchParams.set('limit', String(params.limit));
     if (params.cursor) searchParams.set('cursor', params.cursor);
@@ -951,6 +894,11 @@ export const api = {
   /** Get only entry dates (for calendar highlighting) */
   getEntryDates: async (): Promise<EntryDatesResponse> => {
     return request('/entries/dates');
+  },
+
+  /** List the current user's tags with usage counts */
+  getTags: async (): Promise<ListTagsResponse> => {
+    return request('/entries/tags');
   },
 
   /** List public entries from all users */
@@ -1033,6 +981,37 @@ export const api = {
   getIncomingRequests: async (limit?: number): Promise<ListIncomingFriendRequestsResponse> => {
     const qs = limit ? `?limit=${limit}` : '';
     return request(`/friends/requests/incoming${qs}`);
+  },
+
+  /** List outgoing pending/active requests (for cross-device handshake recovery) */
+  getOutgoingRequests: async (limit?: number): Promise<ListOutgoingFriendRequestsResponse> => {
+    const qs = limit ? `?limit=${limit}` : '';
+    return request(`/friends/requests/outgoing${qs}`);
+  },
+
+  /** Fetch the initiator's wrapped pending-handshake private key */
+  getPendingEphemeralKey: async (
+    friendRequestId: string,
+  ): Promise<WrappedEphemeralKeyResponse> => {
+    return request(`/friends/requests/${friendRequestId}/ephemeral-key`);
+  },
+
+  /** Upload or replace the wrapped pending-handshake private key */
+  putPendingEphemeralKey: async (
+    friendRequestId: string,
+    wrapped_ephemeral_private_key: CipherEnvelope,
+  ): Promise<StatusOk> => {
+    return request(`/friends/requests/${friendRequestId}/ephemeral-key`, {
+      method: 'PUT',
+      body: JSON.stringify({ wrapped_ephemeral_private_key }),
+    });
+  },
+
+  /** Delete the wrapped pending-handshake private key */
+  deletePendingEphemeralKey: async (friendRequestId: string): Promise<StatusOk> => {
+    return request(`/friends/requests/${friendRequestId}/ephemeral-key`, {
+      method: 'DELETE',
+    });
   },
 
   /** Search users by email */

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef } from "react";
-import { X } from "lucide-react";
+import { X } from "@/components/ui/icons";
 import { Button } from "./Button";
 
 interface ModalProps {
@@ -10,9 +10,10 @@ interface ModalProps {
     title?: string;
     children: React.ReactNode;
     footer?: React.ReactNode;
+    testId?: string;
 }
 
-export function Modal({ open, onClose, title, children, footer }: ModalProps) {
+export function Modal({ open, onClose, title, children, footer, testId = "modal" }: ModalProps) {
     const overlayRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -69,6 +70,7 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
     return (
         <div
             ref={overlayRef}
+            data-testid={`${testId}-overlay`}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm animate-in fade-in duration-200"
             onClick={(e) => { if (e.target === overlayRef.current) { onClose(); previousFocusRef.current?.focus(); } }}
             role="dialog"
@@ -78,6 +80,7 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
         >
             <div
                 ref={contentRef}
+                data-testid={`${testId}-content`}
                 tabIndex={-1}
                 className="relative w-full max-w-md mx-4 bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl psychedelic-border animate-in zoom-in-95 duration-200 outline-none"
             >
@@ -86,6 +89,7 @@ export function Modal({ open, onClose, title, children, footer }: ModalProps) {
                         <h2 id="modal-title" className="text-lg font-bold psychedelic-text">{title}</h2>
                         <button
                             onClick={() => { onClose(); previousFocusRef.current?.focus(); }}
+                            data-testid={`${testId}-close-button`}
                             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
                             aria-label="Close dialog"
                         >
@@ -112,6 +116,7 @@ export function ConfirmModal({
     message,
     confirmLabel,
     loading,
+    testId = "confirm-modal",
 }: {
     open: boolean;
     onClose: () => void;
@@ -120,18 +125,20 @@ export function ConfirmModal({
     message: string;
     confirmLabel?: string;
     loading?: boolean;
+    testId?: string;
 }) {
     return (
         <Modal
             open={open}
             onClose={onClose}
             title={title}
+            testId={testId}
             footer={
                 <>
-                    <Button variant="ghost" onClick={onClose} disabled={loading}>
+                    <Button variant="ghost" data-testid={`${testId}-cancel-button`} onClick={onClose} disabled={loading}>
                         Cancel
                     </Button>
-                    <Button variant="danger" onClick={onConfirm} loading={loading}>
+                    <Button variant="danger" data-testid={`${testId}-confirm-button`} onClick={onConfirm} loading={loading}>
                         {confirmLabel || "Confirm"}
                     </Button>
                 </>

@@ -16,9 +16,12 @@ reached through `src/lib/api.ts`.
 There is no plaintext diary data on the server. The browser:
 
 1. derives and holds the Master Key,
-2. generates and wraps identity/prekey secrets,
+2. generates and wraps identity secrets,
 3. encrypts entry payloads before uploading them to S3,
 4. decrypts downloads locally.
+
+Metadata (title, tags, dates, word count, visibility) stays plaintext so the
+server can list, filter, and aggregate entries.
 
 ## Runtime topology
 
@@ -92,10 +95,11 @@ Responsibilities:
 - Set up or verify the master password (Argon2id), persist the Master Key in
   IndexedDB hex for 30 minutes.
 - On first authenticated load, generate identity keys (Ed25519 + X25519),
-  wrap them with the Master Key, upload the public identity, refill prekeys,
-  and restore wrapped friend secrets.
-- `re-key`: when the master password changes, re-wrap identity keys and all
-  prekey private keys with the new Master Key.
+  wrap them with the Master Key, upload the public identity, and restore wrapped
+  friend secrets.
+- `re-key`: when the master password changes, re-wrap identity keys, entry keys,
+  and friend shared secrets with the new Master Key. There are no prekeys to
+  re-wrap.
 
 The JWT and refresh token live in **httpOnly cookies**; the app never stores
 them in JS-readable storage. `secureStorage` holds only the user summary, the
@@ -130,7 +134,7 @@ at runtime by the server component as a fallback.
 - Error normalisation into `ApiError` (`statusCode`, `errorCode`) from the
   backend's `{ error: { code, message } }` envelope, plus `ApiOfflineError` for
   network failures.
-- `api.*` — one method per endpoint (auth, passkey, me, prekeys, entries,
+- `api.*` — one method per endpoint (auth, passkey, me, identity, entries,
   objects, friends, admin).
 - Helpers: `getApiUrl()`, `computeSha256Base64()`, `uploadToS3()`.
 
@@ -158,6 +162,18 @@ server can authorise presigned downloads; the objects themselves stay encrypted.
 
 Reading reverses this: fetch entry → unwrap manifest/entry key with the Master
 Key (or a friend-shared key) → presign download → fetch objects → decrypt.
+
+## Tags and local search
+
+Tags are plaintext, per-user metadata (`tags` / `entry_tags` tables) exposed by
+`/api/v1/entries/tags` and the `?tag=` list filter. The editor uses `TagInput`,
+and the list shows tag chips that map to `/diary?tag=...`.
+
+Because entry bodies stay encrypted, full-text search is a browser-side index:
+`src/lib/searchIndex.ts` caches decrypted text in IndexedDB keyed by
+`updated_at`, and `src/lib/searchText.ts` scores title/tag/content matches and
+builds snippets. The index is incremental, never uploaded, and cleared by
+`AuthProvider` on logout (and by the 401 redirect path).
 
 ## Security headers
 

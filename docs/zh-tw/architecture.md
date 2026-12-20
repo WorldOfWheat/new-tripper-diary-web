@@ -14,9 +14,11 @@
 伺服器沒有任何明文日記資料。瀏覽器負責：
 
 1. 衍生並持有 Master Key，
-2. 產生並包裝身分/prekey 密鑰，
+2. 產生並包裝身分密鑰，
 3. 上傳到 S3 前先加密日記 payload，
 4. 在本機解密下載內容。
+
+中介資料（標題、標籤、日期、字數、可見性）維持明文，讓伺服器能列表、篩選與統計。
 
 ## 執行環境拓撲
 
@@ -89,9 +91,9 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 - 設定或驗證 master password（Argon2id），將 Master Key 以 hex 存入 IndexedDB
   30 分鐘。
 - 首次認證載入時，產生身分金鑰（Ed25519 + X25519）、以 Master Key 包裝、上傳
-  公鑰身分、補充 prekey，並還原包裝後的朋友共享密鑰。
+  公鑰身分，並還原包裝後的朋友共享密鑰。
 - `re-key`：變更 master password 時，以新的 Master Key 重新包裝身分金鑰與所有
-  prekey 私鑰。
+  entry key 與朋友共享密鑰。已經沒有 prekey 需要重新包裝。
 
 JWT 與 refresh token 存在 **httpOnly cookie**；應用程式不會把它們放進 JS 可讀的
 儲存空間。`secureStorage` 只存使用者摘要、Master Key（含到期時間）與包裝共享密鑰
@@ -124,7 +126,7 @@ Docker Compose 設定 `NEXT_PUBLIC_API_URL`，server component 在執行期也�
 - `request<T>()` — JSON fetch 包裝，帶 `credentials: "include"`。
 - 將後端的 `{ error: { code, message } }` 正規化為 `ApiError`（`statusCode`、
   `errorCode`），網路失敗則為 `ApiOfflineError`。
-- `api.*` — 每個端點一個方法（auth、passkey、me、prekeys、entries、objects、
+- `api.*` — 每個端點一個方法（auth、passkey、me、identity、entries、objects、
   friends、admin）。
 - 輔助函式：`getApiUrl()`、`computeSha256Base64()`、`uploadToS3()`。
 
@@ -152,6 +154,17 @@ new entry page
 
 讀取時反向操作：取得日記 → 用 Master Key（或朋友共享金鑰）解開 manifest/entry
 key → presign 下載 → 取得物件 → 解密。
+
+## 標籤與本機搜尋
+
+標籤是明文、以使用者為範圍的中介資料（`tags` / `entry_tags` 資料表），由
+`/api/v1/entries/tags` 與列表的 `?tag=` 篩選提供。編輯器使用 `TagInput`，列表顯示
+可導向 `/diary?tag=...` 的標籤 chips。
+
+由於日記內文仍加密，全文搜尋是瀏覽器端索引：`src/lib/searchIndex.ts` 以
+`updated_at` 為鍵，將解密文字快取在 IndexedDB；`src/lib/searchText.ts` 對標題、
+標籤與內文計分並產生摘要。索引會增量更新、不會上傳，並由 `AuthProvider` 在登出
+（以及 401 重導路徑）時清除。
 
 ## 安全標頭
 

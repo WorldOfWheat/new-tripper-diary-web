@@ -27,14 +27,14 @@ master password
    ▼
 Master Key (32 bytes, never sent to server)
    ├── wraps Ed25519 signing private key      ┐
-   ├── wraps X25519 agreement private key     ├ identity bundle
-   ├── wraps each retained prekey private key ┘
+   ├── wraps X25519 agreement private key     ┘ identity bundle
    │
    ├── wraps per-entry entry keys
    └── wraps per-friend shared secrets
-
-entry payload ── encrypted by ── entry key (random 32 bytes)
 ```
+
+**沒有 prekey。** 好友交握是互動式的兩趟流程（見下），只需要雙方的長期身分金鑰，
+不需要任何事先發布、領取或儲存的一次性金鑰池。
 
 Master Key 在 session 期間留在記憶體，並以 hex 快取在 IndexedDB 30 分鐘
 （`MASTER_KEY_EXPIRY_MS`）。JWT/refresh token **不**放在 JS 可讀的儲存空間——它們是
@@ -53,8 +53,8 @@ httpOnly cookie。
 （`signChallenge`），伺服器再以儲存的 verifier 驗簽。Master Key 本身從不離開裝置。
 
 變更 master password 會觸發 **re-key**：用戶端以新的 Master Key 重新包裝身分私鑰
-bundle 與每個已儲存的 prekey 私鑰，並在一次 `/me/re-key` 請求中上傳。伺服器會原子性
-地替換所有包裝後的 blob。
+bundle、日記 entry key 與每位好友的共享密鑰，並在一次 `/me/re-key` 請求中上傳。
+伺服器會原子性地替換所有包裝後的 blob。專案已不再有 prekey 私鑰需要重新包裝。
 
 ## 密碼身分
 
@@ -63,72 +63,107 @@ bundle 與每個已儲存的 prekey 私鑰，並在一次 `/me/re-key` 請求中
 - **Ed25519** 簽章金鑰對（身分認證），以及
 - **X25519** 協議金鑰對（DH）。
 
-`wrapIdentityPrivateKeys(masterKey, identity, prekeyPrivateKeys)` 序列化：
+`wrapIdentityPrivateKeys(masterKey, identity)` 序列化：
 
 ```json
 {
   "signing_private_key_b64": "...",
-  "agreement_private_key_b64": "...",
-  "prekey_private_keys": [{ "prekey_id": 1, "private_key_b64": "..." }]
+  "agreement_private_key_b64": "..."
 }
 ```
 
 並包裝成 `CipherEnvelope`。伺服器明文儲存公鑰，加上這個包裝後的 bundle。
 
 `resolveIdentityFromWrapped()` 同時支援目前的 bundle 格式與舊格式（身分金鑰直接由
-Master Key 衍生），因此舊帳號仍可運作。
+Master Key 衍生），因此舊帳號仍可運作。舊 bundle 若帶有 `prekey_private_keys` 欄位，
+會被忽略。
 
-## Prekeys
+## 好友交握（handshake-v3）
 
-- `generatePrekeys()` 產生一次性 X25519 金鑰對。
-- **公鑰**由 Ed25519 身分金鑰簽署後上傳（`POST /me/prekeys`）；發送者原子地領取
-  一個。
-- **私鑰**留在本機，並**各自包裝**後上傳到 `/me/prekey-private-keys`
-  （只追加：`INSERT ... ON CONFLICT DO NOTHING`）。這可避免兩台裝置同時補充時互相
-  覆蓋。
-- 接收者依 `prekey_id` 只取所需的那一個 prekey，用 Master Key 解開後完成 DH。
-
-## 好友 handshake（X3DH 風格）
+`handshake-v3` 是**互動式**的三重 DH，不再使用 X3DH 的 prekey bundle：
 
 ```mermaid
 sequenceDiagram
-    participant A as 發送者
+    participant A as 發起方 A
     participant S as 伺服器
-    participant B as 接收者
-    A->>S: POST /prekeys/claim (B)
-    S-->>A: IK_B + 一次性 OPK_B
-    A->>A: 推導 sharedSecret、加密 greeting、簽署 ephemeral key
-    A->>S: POST /friends/requests（含 handshake message）
-    S-->>B: GET incoming request / handshake messages
-    B->>B: 推導相同 secret、驗證 Ed25519 簽章
-    B-->>A: 離線比對 6 字安全碼
+    participant B as 回覆方 B
+
+    A->>S: 取得 B 的身分公鑰
+    A->>A: 產生 EK_A，簽署 initial transcript
+    A->>S: 送出好友邀請（EK_A + 簽章）
+    S-->>B: 轉交邀請與交握訊息
+
+    B->>S: 取得 A 的身分公鑰
+    B->>B: 驗證 A 的簽章（失敗即中止）
+    B->>B: 產生 EK_B、推導 shared secret
+    B->>B: 產生回覆密文與簽章
+    B->>S: 回覆交握 + 接受邀請
+
+    A->>S: 取得 B 的回覆
+    A->>A: 驗證 B 的簽章、推導相同 secret
+    Note over A,B: 線外比對 6 字安全碼
 ```
 
-`performSenderKeyAgreement()`（發起方）使用收件者的身分協議金鑰 `IK_B` 與已領取的
-一次性 prekey `OPK_B`：
+### DH 輸入
+
+回覆方（B）用 `acceptResponderHandshake()`、發起方（A）用
+`completeInitiatorHandshake()`，兩邊各自用自己的私鑰算出同一組三重 DH：
 
 ```
-DH1 = DH(IK_A, OPK_B)      sender identity  × recipient prekey
-DH2 = DH(EK_A, IK_B)       sender ephemeral × recipient identity
-DH3 = DH(EK_A, OPK_B)      sender ephemeral × recipient prekey
-DH4 = DH(EK_A, OPK_B)      (implementation uses the prekey for both slots)
-sharedSecret = BLAKE2b(DH1 || DH2 || DH3 || DH4)
+DH1 = DH(IK_A, EK_B)   A 的身分金鑰 × B 的臨時金鑰
+DH2 = DH(EK_A, IK_B)   A 的臨時金鑰 × B 的身分金鑰
+DH3 = DH(EK_A, EK_B)   雙方的臨時金鑰
 ```
 
-若沒有可用的 prekey，會退化為單一 DH `DH(EK_A, IK_B)` 以維持向後相容。
+- `IK_A` / `IK_B`：長期的 X25519 身分協議金鑰。
+- `EK_A` / `EK_B`：每次交握臨時產生的 X25519 金鑰。
 
-發送者接著：
+`DH1` 讓 B 能認證 A（只有 A 持有 `IK_A` 私鑰），`DH2` 讓 A 能認證 B，`DH3` 把雙方的
+臨時金鑰綁在一起。兩把臨時金鑰都可以在用完後丟棄，提供交握層級的前向保密。
 
-1. 用共享密鑰加密 `handshake-v1` 問候訊息（證明持有金鑰），
-2. 用 Ed25519 身分金鑰簽署 ephemeral 公鑰，
-3. 將 `{ ephemeral public key, wrapped payload, signature, recipient_prekey_id }`
-   張貼到 `/friends/requests/{id}/handshake-messages`。
+### KDF 與 transcript 綁定
 
-接收者執行 `performReceiverKeyAgreement()` 推導相同密鑰並驗簽（簽章錯誤會拋出
-`Invalid handshake signature`）。
+```
+context = "tripper-dh-v3" || lengthPrefixed(IK_A_signing_pk)
+          || lengthPrefixed(IK_B_signing_pk)
+material = "tripper-dh-v3-kdf" || context || DH1 || DH2 || DH3
+sharedSecret = BLAKE2b-256(material)
+```
+
+所有可變長度欄位都做長度前綴編碼，避免拼接歧義。
+
+- **發起方**簽署 `initial transcript`：`context || "initiator" || EK_A`。
+- **回覆方**簽署 `responder transcript`：
+  `context || "responder" || EK_A || EK_B || canonical(payload_cipher)`。
+
+回覆方在做任何 DH 之前先驗發起方簽章；發起方在推導 secret 之前先驗回覆方簽章。
+簽章錯誤會拋出 `Invalid handshake signature`。回覆訊息中的 `payload_cipher` 是以
+shared secret 加密的 greeting，發起方解密成功才代表雙方推導出同一把密鑰。
+
+伺服器不驗證密碼學簽章，只負責轉交訊息與儲存密文；它會檢查邀請的收件者存在、
+沒有重複邀請等格式條件。
+
+### 沒有降級路徑
+
+`handshake-v3` 沒有「沒有 prekey 就退回較弱握手」這種分支。舊的 `handshake-v1` /
+`handshake-v2` 已移除；既有好友的 shared secret 仍保存在本機與 `/friend-secrets`，
+不受影響。
 
 推導出的共享密鑰會存在本機，**並且**以 Master Key 包裝後上傳到 `/friend-secrets`，
 因此 IndexedDB 被清除或換裝置後仍可復原。
+
+### Pending 交握恢復
+
+發起方的臨時私鑰 `EK_A` 會先以 Master Key 包裝才寫入本機，同一份包裝信封也會
+隨 `POST /friends/requests` 上傳。伺服器在 `pending_handshake_keys` 保留 30 天，
+新裝置可透過 `GET /friends/requests/outgoing` 找到未完成的邀請、取得包裝金鑰、
+用 Master Key 解開後完成交握。在此功能之前建立的本機 pending 交握，會用
+`PUT /friends/requests/{id}/ephemeral-key` 補上包裝金鑰，成功後才移除本機明文。
+完成交握、對方拒絕、移除朋友或 TTL 到期時會刪除；伺服器從未取得明文 `EK_A`。
+
+推導出的 shared secret 也遵循同一原則：`storeSharedSecret()` 會先上傳 Master Key
+包裝版，成功後才寫入本機 cache。若上傳失敗，不會建立本機副本，也不會把交握標記為
+完成，避免 shared secret 只存在單一瀏覽器。
 
 ## 安全碼
 
@@ -140,8 +175,47 @@ hash  = BLAKE2b-256(input)
 words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 ```
 
-雙方在線外（口頭朗讀 / 比對）推導出相同的六個詞。若伺服器在 handshake 期間替換
-身分金鑰，推導出的詞會不同——這就是對抗惡意伺服器換鑰的防線。
+雙方在線外（口頭朗讀 / 比對）推導出相同的六個詞。若伺服器在交握期間替換身分金鑰，
+推導出的詞會不同——這就是對抗惡意伺服器換鑰的防線。
+
+檢視既有好友安全碼時，必須要有已儲存的 shared secret。**沒有**只靠公鑰的備援
+算法，因為那會與交握當下顯示的詞不一致。
+
+## 本機 TOFU 身分釘選
+
+用戶端第一次看到好友的長期身分金鑰時，會把它們釘選起來（Trust On First Use）。
+釘選資料存在**獨立的 IndexedDB database**（`tripper_diary_identity_pins`），而不是
+`secureStorage`，因為 401 會清除 `secureStorage`，把信任歷史一起洗掉。釘選會依登入
+的 owner user id 隔離，同一台瀏覽器的不同帳號不會共用。
+
+每筆釘選包含：
+
+```
+ownerUserId, friendUserId,
+signingPublicKeyB64, agreementPublicKeyB64, identityVersion,
+firstSeenAt, lastSeenAt, verifiedAt
+```
+
+每次取得好友身分金鑰時都會檢查：
+
+| 流程 | 行為 |
+| ---- | ---- |
+| 發送邀請（`handleAddFriend`） | 第一次看到就釘選；相同就繼續；**不同就中止**（此時還沒有 shared secret，無法顯示新安全碼） |
+| 接受邀請（`handleAccept`） | 對發送者做同樣檢查；不同時仍顯示新安全碼，但 pin 只在使用者確認後才覆寫 |
+| 完成待處理邀請（`completePendingHandshakes`） | 發起方在收到回覆後才推導 secret；若身分已變更，顯示新安全碼供確認 |
+| 檢視安全碼（`handleShowSecurityCode`） | 金鑰不同就阻擋，並說明舊安全碼已失效；需重新加好友或線外驗證新金鑰 |
+
+第一次釘選時 `verifiedAt` 是空的；使用者確認 6 字安全碼後才會設為現在時間。金鑰
+不同時 pin 不會被自動覆寫；只有使用者明確確認後才會呼叫 `trustChangedIdentity`
+更新 pin。檢視既有好友安全碼時，按「完成」也會把 pin 標記為已驗證。
+
+本機 TOFU 的限制：
+
+- **不保護第一次接觸**。惡意伺服器可以在任何 pin 存在之前給假身分；第一次仍要靠
+  6 字安全碼。
+- **釘選是 per-device**。換裝置或清除網站資料後會重新 TOFU。
+- **不偵測 equivocation**。伺服器對不同裝置展示不同金鑰歷史時，需要 key
+  transparency log 才能發現。
 
 ## 日記加密
 
@@ -154,6 +228,20 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 - 每個信封都帶 `alg`、`nonce_b64`、選用 `aad_b64` 與 `version`；解密會拒絕不支援的
   演算法與驗證失敗。
 
+## 標籤與本機全文搜尋
+
+- `title` 與 `tags` 是**明文中介資料**，與日期、字數、可見性一起存在 PostgreSQL。
+  標籤會做 NFKC 正規化、casefold 比對、去重，並以使用者為範圍。伺服器因此可以
+  篩選與統計標籤；代價是標籤名稱和標題一樣對營運者可見。
+- 日記內文仍為密文，所以全文搜尋在瀏覽器執行。`searchIndex.ts` 會增量抓取使用者
+  可解密的日記、解密文字（Master Key 或本機 fallback key），並快取到
+  `tripper_diary_search` IndexedDB。`searchText.ts` 在本機計分與產生摘要，
+  不會上傳任何查詢或內文。
+- 索引以 `entry_id` 為鍵，當 `updated_at`、標題或標籤變更時重建。只有標籤的
+  PATCH 會明確更新 `updated_at`，讓 client 能偵測到。
+- 索引在裝置上以明文存在。登出、401、切換使用者時會清除，但單純關閉分頁不會。
+  這是 `SECURITY.md` 所述本機威脅面的一部分。
+
 ## 與朋友分享日記
 
 `encryptEntryKeyForFriend(sharedSecret, entryKey)` 以朋友的共享密鑰包裝 entry key；
@@ -161,8 +249,7 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 用相同的共享密鑰解開。收件者接著可透過 `/objects/presign-download` 下載並解密物件。
 
 限制：若 `friends` 可見性的日記**沒有** `Share` 紀錄，伺服器只有擁有者以 Master Key
-包裝的副本，無法為朋友重新包裝。接收者會得到 404。這由
-`e2e/friends-integration.spec.ts` 涵蓋，且刻意斷言為目前（不理想）的行為。
+包裝的副本，無法為朋友重新包裝。接收者會得到 404。
 
 ## 資料救援、匯出與刪除
 
@@ -172,8 +259,27 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
   E2EE 邊界；請視為敏感資料，不要上傳到共享儲存。
 - **刪除。** 刪除日記會移除伺服器上的中介資料與物件，但本機匯出、瀏覽器下載或
   營運備份中的副本不會自動消失。
-- **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle、prekey 私鑰與朋友
-  共享密鑰可從伺服器還原，不依賴原本的 IndexedDB。
+- **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle 與朋友共享密鑰可從
+  伺服器還原，不依賴原本的 IndexedDB。
+
+## 已知限制
+
+- **沒有 Double Ratchet。** 交握推導出的 per-friend 共享密鑰會長期重複使用，用來
+  包裝每一次分享的 entry key。若該密鑰（或 Master Key）外洩，與該好友的過去與未來
+  分享都會曝險。三重 DH 只保護初始協議，不保護後續分享串流的前向保密。
+- **發起方不能提前顯示安全碼。** 互動式交握需要等回覆方提供 `EK_B` 才能推導 secret，
+  所以發起方是在「對方接受後」才看到六字碼；這是移除 prekey 的取捨。
+- **第一次接觸仍需安全碼。** 本機 TOFU 可以抓到第一次之後的金鑰變更，但惡意伺服器
+  仍可在任何 pin 存在前給假身分。目前沒有 key transparency log，因此第一次接觸與
+  跨裝置的 equivocation 無法自動偵測。
+- **上傳包裝後的 `EK_A` 會擴大曝險窗口。** 把包裝金鑰留在伺服器可換取跨裝置恢復；
+  但若 Master Key 與伺服器資料同時外洩，攻擊者可以推導 **pending** 交握的 shared
+  secret。已完成的好友本來就在 `/friend-secrets` 有包裝 shared secret，曝險不變。
+  資料列會在完成、拒絕、移除朋友與 TTL 到期時刪除。
+- **沒有 post-compromise security。** 裝置解鎖時被入侵，攻擊者可讀取 Master Key 與
+  後續明文；沒有 ratchet 可恢復。
+- **既有交握不再相容。** `handshake-v1` / `handshake-v2` 已移除；升級前建立的
+  pending 邀請需要重新送出。
 
 ## 威脅模型
 
@@ -181,8 +287,9 @@ words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 | ---------- | -------- |
 | 讀取資料庫 | 所有密鑰皆為密文；Master Key 從未儲存 |
 | 讀取 S3 | 物件以 entry key 加密 |
-| 在 handshake 期間替換身分金鑰 | 安全碼比對失敗 |
-| 重放/竄改 handshake | 簽章驗證 + AEAD 認證 |
+| 在交握期間替換身分金鑰 | 簽章驗證失敗；安全碼比對也會失敗 |
+| 更換先前已釘選的身分金鑰 | 本機 TOFU pin 會阻擋，直到使用者確認新的安全碼 |
+| 重放/竄改交握 | 完整 transcript 簽章（身分 + 雙方臨時金鑰 + payload）+ AEAD 認證 |
 | 清除本機儲存 / 換裝置 | 包裝後的身分 bundle 與朋友密鑰可從伺服器還原 |
 | 竊取已登入的瀏覽器 | 僅限於記憶體中的 Master Key 生命週期；此情境未防禦——請依賴裝置安全與登出 |
 | 對應用注入腳本（XSS） | 正式環境 CSP 移除 `unsafe-eval`，但解鎖期間 Master Key 仍可被讀取；需注意依賴與輸出安全 |

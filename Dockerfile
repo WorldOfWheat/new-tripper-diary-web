@@ -20,6 +20,14 @@ FROM node:22-alpine AS builder
 ARG GIT_HASH
 ENV NEXT_PUBLIC_GIT_HASH=${GIT_HASH}
 
+# Build-time values consumed by next.config.ts. Next.js evaluates headers()
+# (including the CSP connect-src) during "next build", so these must be present
+# here rather than only at runtime.
+ARG API_URL=""
+ARG S3_PUBLIC_ORIGIN=""
+ENV API_URL=${API_URL}
+ENV S3_PUBLIC_ORIGIN=${S3_PUBLIC_ORIGIN}
+
 RUN corepack enable && corepack prepare pnpm@10 --activate
 
 # Install git as fallback for capturing commit hash (used when build-arg is empty)

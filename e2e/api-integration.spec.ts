@@ -88,7 +88,7 @@ test.describe('API integration: authentication', () => {
     });
 });
 
-test.describe('API integration: crypto identity & prekeys', () => {
+test.describe('API integration: crypto identity', () => {
     test('crypto identity round-trips', async ({ request }) => {
         await login(request, uniqueEmail('identity'));
 
@@ -116,54 +116,34 @@ test.describe('API integration: crypto identity & prekeys', () => {
         expect(body.device_label).toBe(payload.device_label);
     });
 
-    test('prekey upload, status and claim flow', async ({ request }) => {
-        await login(request, uniqueEmail('prekeys'));
+    test('public identity lookup', async ({ request }) => {
+        await login(request, uniqueEmail('identity-lookup'));
 
-        // Identity is required before prekeys can be claimed.
         await request.put(`${API}/api/v1/me/crypto-identity`, {
             data: {
                 identity_version: 1,
-                signing_public_key_b64: 'pk-signing',
-                key_agreement_public_key_b64: 'pk-agreement',
+                signing_public_key_b64: 'lk-signing',
+                key_agreement_public_key_b64: 'lk-agreement',
                 private_keys_wrapped_by_master: {
                     ciphertext_b64: 'ct',
                     alg: 'XChaCha20-Poly1305',
                     nonce_b64: 'n',
                     version: 1,
                 },
-                device_label: 'prekey-device',
+                device_label: 'identity-lookup-device',
             },
         });
-
-        const upload = await request.post(`${API}/api/v1/me/prekeys`, {
-            data: {
-                identity_version: 1,
-                prekeys: [
-                    { prekey_id: 1, public_key_b64: 'prekey-one', signature_b64: 'sig-one' },
-                    { prekey_id: 2, public_key_b64: 'prekey-two', signature_b64: 'sig-two' },
-                ],
-            },
-        });
-        expect(upload.status()).toBe(200);
-        expect((await upload.json()).accepted).toBe(2);
-
-        const status = await request.get(`${API}/api/v1/me/prekeys/status`);
-        expect(status.status()).toBe(200);
-        expect((await status.json()).remaining_one_time_prekeys).toBe(2);
 
         const me = await request.get(`${API}/api/v1/me`);
         const userId = (await me.json()).user_id;
 
-        const claim = await request.post(`${API}/api/v1/prekeys/claim`, {
-            data: { user_id: userId },
-        });
-        expect(claim.status()).toBe(200);
-        const claimBody = await claim.json();
-        expect(claimBody.user_id).toBe(userId);
-        expect(claimBody.one_time_prekey).toBeTruthy();
-
-        const after = await request.get(`${API}/api/v1/me/prekeys/status`);
-        expect((await after.json()).remaining_one_time_prekeys).toBe(1);
+        const identity = await request.get(`${API}/api/v1/identity/${userId}`);
+        expect(identity.status()).toBe(200);
+        const body = await identity.json();
+        expect(body.user_id).toBe(userId);
+        expect(body.identity_version).toBe(1);
+        expect(body.signing_public_key_b64).toBe('lk-signing');
+        expect(body.key_agreement_public_key_b64).toBe('lk-agreement');
     });
 });
 

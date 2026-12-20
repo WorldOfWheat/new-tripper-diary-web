@@ -18,7 +18,7 @@
 ## 密碼學單元測試（Vitest）
 
 `src/lib/crypto/__tests__/` 隔離測試原語與流程：master key 衍生、身分包裝/解包與
-遷移、entry key 包裝/解包、prekey、handshake、分享/re-key，以及驗證詞。
+遷移、entry key 包裝/解包、互動式交握、分享/re-key，以及驗證詞。
 
 ```bash
 pnpm test          # 單次執行

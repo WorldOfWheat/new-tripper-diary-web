@@ -16,7 +16,7 @@ function AppShell({ children }: { children: React.ReactNode }) {
         <>
             <PsychedelicOrbs />
             {!isAuthPage && <Navbar />}
-            <main className="flex-1 w-full">{children}</main>
+            <main data-testid="app-main" className="flex-1 w-full">{children}</main>
             {!isAuthPage && <Footer />}
         </>
     );

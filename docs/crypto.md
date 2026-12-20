@@ -1,25 +1,24 @@
-# Client-Side E2EE Design
+# Client-side E2EE design
 
-> 繁體中文：[zh-tw/crypto.md](zh-tw/crypto.md)
+> 繁體中文: [zh-tw/crypto.md](zh-tw/crypto.md)
 
-> All cryptography runs in the browser. The server stores ciphertext and public
-> keys only. This document describes the primitives and flows implemented in
+> All cryptography runs in the browser. The server stores only ciphertext and
+> public keys. This document describes the primitives and flows implemented in
 > `src/lib/crypto/`.
 
 ## Primitives
 
 | Purpose | Primitive | Implementation |
-| ------- | --------- | -------------- |
-| Password → Master Key | Argon2id13 (`crypto_pwhash`, interactive limits) | libsodium-wrappers-sumo |
+| ---- | ---- | ---- |
+| Password → Master Key | Argon2id13 (`crypto_pwhash`, interactive params) | libsodium-wrappers-sumo |
 | Authenticated encryption | XChaCha20-Poly1305 IETF | libsodium |
-| Signing | Ed25519 (`crypto_sign`) | libsodium |
+| Signatures | Ed25519 (`crypto_sign`) | libsodium |
 | Key agreement | X25519 (`crypto_scalarmult`) | libsodium |
-| Keyed hashing / KDF combine | BLAKE2b (`crypto_generichash`) | libsodium |
-| Object checksums | SHA-256 | Web Crypto (`crypto.subtle.digest`) |
+| KDF / hashing | BLAKE2b (`crypto_generichash`) | libsodium |
+| Object checksum | SHA-256 | Web Crypto (`crypto.subtle.digest`) |
 
-> Note: the verification-word derivation in `verifyFriend.ts` uses
-> `crypto_generichash` (BLAKE2b-256). Some comments call it SHA-256; the code is
-> the source of truth.
+> `verifyFriend.ts` derives safety words with `crypto_generichash`
+> (BLAKE2b-256). Some comments say SHA-256; the code is authoritative.
 
 ## Key hierarchy
 
@@ -29,121 +28,166 @@ master password
    ▼
 Master Key (32 bytes, never sent to server)
    ├── wraps Ed25519 signing private key      ┐
-   ├── wraps X25519 agreement private key     ├ identity bundle
-   ├── wraps each retained prekey private key ┘
+   ├── wraps X25519 agreement private key     ┘ identity bundle
    │
    ├── wraps per-entry entry keys
    └── wraps per-friend shared secrets
-
-entry payload ── encrypted by ── entry key (random 32 bytes)
 ```
 
-The Master Key is held in memory during a session and cached in IndexedDB as hex
-for 30 minutes (`MASTER_KEY_EXPIRY_MS`). The JWT/refresh token are **not** in
-JS-readable storage — they are httpOnly cookies.
+**There are no prekeys.** The friend handshake is an interactive two-pass
+exchange (below) that only needs each party's long-lived identity keys — no
+published, claimed, or stored one-time key pool.
 
-## Master key setup and verification
+The Master Key stays in memory for the session and is cached as hex in IndexedDB
+for 30 minutes (`MASTER_KEY_EXPIRY_MS`). JWT/refresh tokens are **not** exposed
+to JS — they are httpOnly cookies.
+
+## Master Key setup and verification
 
 `setupMasterKey(password)`:
 
-1. Derive the Master Key with Argon2id (`deriveMasterKey`), producing
-   `salt_b64`, `opslimit`, `memlimit`.
-2. Derive a deterministic Ed25519 key pair with the Master Key as the seed.
-3. The **public** key is the verifier uploaded to the server. The KDF params are
-   stored alongside it.
+1. Derive the Master Key with Argon2id (`deriveMasterKey`), producing `salt_b64`,
+   `opslimit`, and `memlimit`.
+2. Derive a deterministic Ed25519 key pair from the Master Key seed.
+3. Upload the **public key** as the server verifier, together with the KDF
+   params.
 
 To prove possession later, the server issues a random challenge; the client
-signs it with the seed-derived Ed25519 key (`signChallenge`), and the server
-verifies the signature against the stored verifier. The Master Key itself never
-leaves the device.
+signs it with the seed-derived Ed25519 key (`signChallenge`) and the server
+verifies with the stored verifier. The Master Key never leaves the device.
 
 Changing the master password triggers a **re-key**: the client re-wraps the
-identity private-key bundle and every stored prekey private key with the new
-Master Key, and uploads them in one `/me/re-key` request. The server swaps all
-wrapped blobs atomically.
+identity private-key bundle, every entry key, and every friend shared secret
+with the new Master Key, and uploads them in one `/me/re-key` request. The
+server swaps all wrapped blobs atomically. No prekey private keys are involved.
 
 ## Crypto identity
 
-`generateIdentityKeys()` creates:
+`generateIdentityKeys()` produces:
 
-- an **Ed25519** signing key pair (identity authentication), and
+- an **Ed25519** signing key pair (authentication), and
 - an **X25519** agreement key pair (DH).
 
-`wrapIdentityPrivateKeys(masterKey, identity, prekeyPrivateKeys)` serialises:
+`wrapIdentityPrivateKeys(masterKey, identity)` serializes:
 
 ```json
 {
   "signing_private_key_b64": "...",
-  "agreement_private_key_b64": "...",
-  "prekey_private_keys": [{ "prekey_id": 1, "private_key_b64": "..." }]
+  "agreement_private_key_b64": "..."
 }
 ```
 
-and wraps it as a `CipherEnvelope`. The server stores the public keys in
-plaintext plus this wrapped bundle.
+into a `CipherEnvelope`. The server stores the public keys in plaintext plus the
+wrapped bundle.
 
-`resolveIdentityFromWrapped()` supports both the current bundle format and a
-legacy format (where identity keys were derived directly from the Master Key),
-so older accounts still work.
+`resolveIdentityFromWrapped()` supports both the current bundle format and the
+legacy format (identity keys derived directly from the Master Key), so old
+accounts keep working. A legacy bundle that still contains a
+`prekey_private_keys` field is read and the field is ignored.
 
-## Prekeys
+## Friend handshake (handshake-v3)
 
-- `generatePrekeys()` creates one-time X25519 key pairs.
-- The **public** half is signed by the Ed25519 identity key and uploaded
-  (`POST /me/prekeys`); senders claim one atomically.
-- The **private** half stays local and is uploaded **individually wrapped** to
-  `/me/prekey-private-keys` (append-only: `INSERT ... ON CONFLICT DO NOTHING`).
-  This prevents two devices refilling concurrently from clobbering each other.
-- The receiver fetches exactly the prekey it needs by `prekey_id`, unwraps it
-  with the Master Key, and completes the DH.
-
-## Friend handshake (X3DH-style)
+`handshake-v3` is an **interactive** triple-DH exchange. It does not use an X3DH
+prekey bundle.
 
 ```mermaid
 sequenceDiagram
-    participant A as Sender
+    participant A as Initiator A
     participant S as Server
-    participant B as Recipient
-    A->>S: POST /prekeys/claim (B)
-    S-->>A: IK_B + one-time OPK_B
-    A->>A: derive sharedSecret, encrypt greeting, sign ephemeral key
-    A->>S: POST /friends/requests (+ handshake message)
-    S-->>B: GET incoming request / handshake messages
-    B->>B: derive same secret, verify Ed25519 signature
-    B-->>A: compare 6-word safety code out-of-band
+    participant B as Responder B
+
+    A->>S: Fetch B's identity public keys
+    A->>A: Generate EK_A, sign the initial transcript
+    A->>S: Send friend request (EK_A + signature)
+    S-->>B: Relay request and handshake message
+
+    B->>S: Fetch A's identity public keys
+    B->>B: Verify A's signature (abort on failure)
+    B->>B: Generate EK_B, derive the shared secret
+    B->>B: Produce reply ciphertext + signature
+    B->>S: Post reply handshake + accept request
+
+    A->>S: Fetch B's reply
+    A->>A: Verify B's signature, derive the same secret
+    Note over A,B: Compare the 6-word safety code out of band
 ```
 
-`performSenderKeyAgreement()` (initiator) with the recipient's identity
-agreement key `IK_B` and claimed one-time prekey `OPK_B`:
+### DH inputs
+
+The responder runs `acceptResponderHandshake()` and the initiator runs
+`completeInitiatorHandshake()`. Each side uses its own private keys to compute
+the same three DH outputs:
 
 ```
-DH1 = DH(IK_A, OPK_B)      sender identity  × recipient prekey
-DH2 = DH(EK_A, IK_B)       sender ephemeral × recipient identity
-DH3 = DH(EK_A, OPK_B)      sender ephemeral × recipient prekey
-DH4 = DH(EK_A, OPK_B)      (implementation uses the prekey for both slots)
-sharedSecret = BLAKE2b(DH1 || DH2 || DH3 || DH4)
+DH1 = DH(IK_A, EK_B)   A's identity key   × B's ephemeral key
+DH2 = DH(EK_A, IK_B)   A's ephemeral key  × B's identity key
+DH3 = DH(EK_A, EK_B)   both ephemeral keys
 ```
 
-If no prekey is available it degrades to a single DH `DH(EK_A, IK_B)` for
-backward compatibility.
+- `IK_A` / `IK_B`: long-lived X25519 identity agreement keys.
+- `EK_A` / `EK_B`: X25519 keys generated fresh for each handshake.
 
-The sender then:
+`DH1` lets B authenticate A (only A holds the `IK_A` private key), `DH2` lets A
+authenticate B, and `DH3` binds both ephemeral keys. Both ephemeral keys can be
+discarded after use, giving handshake-level forward secrecy.
 
-1. encrypts a `handshake-v1` greeting with the shared secret (proof of key
-   possession),
-2. signs the ephemeral public key with the Ed25519 identity key,
-3. posts `{ ephemeral public key, wrapped payload, signature, recipient_prekey_id }`
-   to `/friends/requests/{id}/handshake-messages`.
+### KDF and transcript binding
 
-The receiver runs `performReceiverKeyAgreement()` to derive the same secret and
-verifies the signature (a bad signature throws
-`Invalid handshake signature`).
+```
+context = "tripper-dh-v3" || lengthPrefixed(IK_A_signing_pk)
+          || lengthPrefixed(IK_B_signing_pk)
+material = "tripper-dh-v3-kdf" || context || DH1 || DH2 || DH3
+sharedSecret = BLAKE2b-256(material)
+```
 
-The derived shared secret is stored locally **and** uploaded wrapped by the
-Master Key to `/friend-secrets`, so it can be restored after IndexedDB is
-cleared or on a new device.
+Every variable-length field is length-prefixed so the concatenation is
+unambiguous.
 
-## Safety codes
+- The **initiator** signs the initial transcript:
+  `context || "initiator" || EK_A`.
+- The **responder** signs the response transcript:
+  `context || "responder" || EK_A || EK_B || canonical(payload_cipher)`.
+
+The responder verifies the initiator's signature before doing any DH; the
+initiator verifies the responder's signature before deriving the secret. A bad
+signature throws `Invalid handshake signature`. The reply's `payload_cipher` is a
+greeting encrypted with the shared secret, so a successful decrypt proves both
+sides derived the same key.
+
+The server does not verify cryptographic signatures. It only relays messages and
+stores ciphertext, checking format conditions such as the recipient existing and
+no duplicate request.
+
+### No downgrade path
+
+`handshake-v3` has no "fall back to a weaker handshake when no prekey is
+available" branch. The old `handshake-v1` / `handshake-v2` paths are removed.
+Existing friendships keep their shared secret locally and in `/friend-secrets`,
+so they are unaffected.
+
+The derived shared secret is stored locally **and** wrapped with the Master Key
+and uploaded to `/friend-secrets`, so it can be recovered after IndexedDB is
+cleared or on another device.
+
+### Pending handshake recovery
+
+The initiator's ephemeral private key (`EK_A`) is wrapped with the Master Key
+before it is stored locally, and the same wrapped envelope is uploaded with
+`POST /friends/requests`. A `pending_handshake_keys` row keeps it for 30 days so
+a new device can call `GET /friends/requests/outgoing`, fetch the wrapped key,
+unwrap it with the Master Key, and finish the handshake. Handshakes started
+before this feature existed upload their wrapped key later with
+`PUT /friends/requests/{id}/ephemeral-key`; the plaintext local row is removed
+after a successful upload. The key is deleted when the handshake completes, the
+request is rejected, the friendship is removed, or the TTL expires. The server
+never receives the plaintext `EK_A`.
+
+The derived shared secret follows the same rule: `storeSharedSecret()` uploads
+the Master-Key-wrapped copy **before** writing the local cache. If the upload
+fails, the local copy is not created and the handshake is not marked complete.
+This prevents a shared secret from existing only in one browser.
+
+## Safety code
 
 `computeVerificationWords(mySigningPk, theirSigningPk, sharedSecret)`:
 
@@ -153,64 +197,148 @@ hash  = BLAKE2b-256(input)
 words = [ WORD_LIST[hash[0..5]] ]        // 6 words from a 256-word list
 ```
 
-Both sides derive the same six words out-of-band (read aloud / compare). If the
-server substitutes an identity key during the handshake, the derived words
-differ — this is the defence against a malicious server swapping keys.
+Both parties derive the same six words out of band (read aloud / compare). If the
+server swaps identity keys during the handshake, the words differ — this is the
+defense against a malicious server substituting keys.
 
-## Entry encryption
+Viewing the safety code for an existing friend requires the stored shared secret.
+There is **no** public-key-only fallback algorithm, because it would not match
+the words shown during the handshake.
+
+## Local TOFU identity pinning
+
+The first time the client sees a friend's long-lived identity keys, it pins them
+(Trust On First Use). Pins live in a **separate IndexedDB database**
+(`tripper_diary_identity_pins`) rather than `secureStorage`, because a 401 clears
+`secureStorage` and would wipe the trust history. Pins are scoped by the signed-in
+owner user id, so different accounts on one browser do not share them.
+
+Each pin stores:
+
+```
+ownerUserId, friendUserId,
+signingPublicKeyB64, agreementPublicKeyB64, identityVersion,
+firstSeenAt, lastSeenAt, verifiedAt
+```
+
+The check runs every time a friend's identity keys are fetched:
+
+| Flow | Behavior |
+| ---- | ---- |
+| Send request (`handleAddFriend`) | Pin on first sight; continue if unchanged; **abort if changed** (there is no shared secret yet, so no new safety code can be shown) |
+| Accept request (`handleAccept`) | Same check for the sender; on change the new safety code is still shown, but the pin is overwritten only after the user confirms |
+| Complete a pending request (`completePendingHandshakes`) | The initiator derives the secret only after the reply arrives; if the identity changed, show the new code for confirmation |
+| View safety code (`handleShowSecurityCode`) | Block when keys differ and explain that the old code is invalid; re-add the friend or verify the new keys out of band |
+
+A first pin has an empty `verifiedAt`; it is set to now only after the user
+confirms the six words. A changed key is never auto-overwritten; only an explicit
+confirmation calls `trustChangedIdentity`. Confirming the view modal also marks
+the pin verified.
+
+Limitations of local TOFU:
+
+- **It does not protect first contact.** A malicious server can present a fake
+  identity before any pin exists; the first contact still relies on the six-word
+  safety code.
+- **Pins are per-device.** A new device or cleared site data starts TOFU over.
+- **It does not detect equivocation.** Different key histories shown to different
+  devices require a key transparency log to detect.
+
+## Diary encryption
 
 - `generateEntryKey()` — 32 random bytes.
-- `wrapEntryKey(masterKey, entryKey)` / `unwrapEntryKey(...)` — XChaCha20-Poly1305
-  envelope wrapped by the Master Key.
-- The payload (text and images) is encrypted with the entry key. A wrapped
-  **payload manifest** binds the object ids to the entry key; the entry row also
-  stores the text/image object ids in plaintext so the server can authorise and
-  presign downloads. Object *contents* remain encrypted.
+- `wrapEntryKey(masterKey, entryKey)` / `unwrapEntryKey(...)` — an
+  XChaCha20-Poly1305 envelope wrapped by the Master Key.
+- Payloads (text and images) are encrypted with the entry key. A wrapped
+  **payload manifest** binds object ids to the entry key; the entry row also
+  stores text/image object ids in plaintext so the server can authorize and
+  presign downloads. Object *contents* remain ciphertext.
 - Every envelope carries `alg`, `nonce_b64`, optional `aad_b64`, and `version`;
   decryption rejects unsupported algorithms and failed authentication.
 
+## Tags and local full-text search
+
+- `title` and `tags` are **plaintext metadata** stored in PostgreSQL alongside
+  the date, word count, and visibility. Tags are NFKC-normalized, casefolded,
+  deduplicated, and scoped per user. The server can therefore filter and count
+  tags; the cost is that tag names, like titles, are visible to operators.
+- Diary bodies stay encrypted, so full-text search runs in the browser.
+  `searchIndex.ts` incrementally fetches entries the user can decrypt, decrypts
+  the text (Master Key or local fallback key), and caches it in the
+  `tripper_diary_search` IndexedDB. `searchText.ts` scores and summarizes locally
+  and never uploads queries or content.
+- The index is keyed by `entry_id` and rebuilt when `updated_at`, title, or tags
+  change. Tag-only PATCHes update `updated_at` explicitly so the client notices.
+- The index is plaintext on the device. It is cleared on logout, 401, and user
+  switch, but not on a simple tab close. This is part of the local threat surface
+  described in `SECURITY.md`.
+
 ## Sharing entries with friends
 
-`encryptEntryKeyForFriend(sharedSecret, entryKey)` wraps the entry key with the
+`encryptEntryKeyForFriend(sharedSecret, entryKey)` wraps an entry key with the
 friend's shared secret; the result is posted to `/shares` and stored as a
 `Share`. The recipient fetches it via `/entries/share-key/{id}` and unwraps it
-with the same shared secret. The recipient can then download and decrypt the
-objects through `/objects/presign-download`.
+with the same shared secret, then downloads and decrypts objects via
+`/objects/presign-download`.
 
-Limitation: for a `friends`-visibility entry with **no** `Share` record, the
-server only has the owner's master-key-wrapped copy and cannot re-wrap it for a
-friend. The receiver gets 404. This is covered by
-`e2e/friends-integration.spec.ts` and is intentionally asserted as current
-(undesired) behaviour.
+Limitation: if a `friends`-visibility entry has **no** `Share` record, the server
+only has the owner's Master-Key-wrapped copy and cannot re-wrap it for the
+friend. The recipient gets a 404.
 
-## Data recovery, export, and deletion
+## Recovery, export, and deletion
 
-- **No Master Password recovery.** The Master Key is derived from the password
-  and never stored server-side. If the password and all unlocked devices are
-  lost, encrypted entries are unrecoverable.
-- **Export is plaintext.** The ZIP archive produced by `exportArchive.ts` is
-  decrypted on the device. It is outside the E2EE boundary; treat it as
-  sensitive data and do not upload it to shared storage.
-- **Deletion.** Deleting an entry removes its metadata and objects from the
-  server, but copies in local exports, browser downloads, or operator backups
-  are not automatically removed.
-- **New device.** The wrapped identity bundle, prekey private keys, and friend
-  secrets can be restored from the server after entering the Master Password;
-  IndexedDB does not need to survive.
+- **The Master Password is unrecoverable.** The Master Key is derived from the
+  password and never stored on the server; if the password and every unlocked
+  device are lost, encrypted diaries cannot be recovered.
+- **Export is plaintext.** The ZIP produced by `exportArchive.ts` is decrypted on
+  the device and has left the E2EE boundary; treat it as sensitive and do not
+  upload it to shared storage.
+- **Deletion.** Deleting an entry removes server metadata and objects, but local
+  exports, browser downloads, and operator backups are not automatically
+  removed.
+- **New device.** After entering the Master Password, the wrapped identity bundle
+  and friend shared secrets can be restored from the server without the original
+  IndexedDB.
+
+## Known limitations
+
+- **No Double Ratchet.** The per-friend shared secret derived at handshake time is
+  reused long-term to wrap every shared entry key. If that secret (or the Master
+  Key) leaks, past and future shares with that friend are exposed. Triple DH only
+  protects the initial agreement, not the forward secrecy of later shares.
+- **The initiator cannot show a safety code ahead of time.** The interactive
+  handshake needs the responder's `EK_B` before the secret exists, so the
+  initiator sees the six words only after the other side accepts. This is the
+  trade-off for removing prekeys.
+- **First contact still needs the safety code.** Local TOFU catches key changes
+  after the first sighting, but a malicious server can still present a fake
+  identity before any pin exists. There is no key transparency log, so first
+  contact and cross-device equivocation cannot be detected automatically.
+- **Uploaded wrapped `EK_A` extends the exposure window.** Keeping the wrapped
+  ephemeral key server-side enables cross-device recovery, but if both the
+  Master Key and the server data leak, an attacker can derive shared secrets
+  for *pending* handshakes. Completed friendships already store a wrapped
+  shared secret in `/friend-secrets`, so their exposure is unchanged. Rows are
+  deleted on completion, rejection, friendship removal, and TTL expiry.
+- **No post-compromise security.** If a device is compromised while unlocked, an
+  attacker can read the Master Key and subsequent plaintext; there is no ratchet
+  to recover.
+- **Handshake compatibility.** `handshake-v1` / `handshake-v2` are removed;
+  pending requests created before the upgrade must be sent again.
 
 ## Threat model
 
 | Attacker capability | Mitigation |
-| ------------------- | ---------- |
-| Reads the database | All secrets are ciphertext; Master Key never stored |
-| Reads S3 | Objects are encrypted with entry keys |
-| Substitutes identity keys during handshake | Safety-code comparison fails |
-| Replays/tampers with handshake | Signature verification + AEAD authentication |
-| Clears local storage / new device | Wrapped identity bundle and friend secrets restore from server |
-| Steals a signed-in browser | Limited to the in-memory Master Key lifetime; not defended against — use device security and logout |
-| Injects script into the app (XSS) | Production CSP drops `unsafe-eval`; the Master Key is still readable while unlocked, so dependency and output hygiene matter |
-| Compromises the web deployment | Can serve malicious JS; E2EE does not protect against a malicious client. Pin images, review changes, and use integrity controls for releases |
+| ---------- | -------- |
+| Read the database | All keys are ciphertext; the Master Key is never stored |
+| Read S3 | Objects are encrypted with the entry key |
+| Substitute identity keys during a handshake | Signature verification fails; safety-code comparison also fails |
+| Replace a previously pinned identity key | The local TOFU pin blocks until the user confirms the new safety code |
+| Replay/tamper with a handshake | Full transcript signature (identities + both ephemeral keys + payload) + AEAD |
+| Clear local storage / switch devices | The wrapped identity bundle and friend secrets restore from the server |
+| Steal a logged-in browser | Limited to the in-memory Master Key lifetime; not defended — rely on device security and logout |
+| Inject scripts into the app (XSS) | Production CSP removes `unsafe-eval`, but the Master Key is readable while unlocked; secure dependencies and output |
+| Compromise the frontend deployment | Can serve malicious JS; E2EE cannot defend against a malicious client. Pin images, review changes, and use release integrity controls |
 
-The server can still observe metadata (who talks to whom, entry sizes and
-dates), drop messages, and deny service. It cannot read diary content or entry
-keys.
+The server can still observe metadata (who talks to whom, entry sizes and dates),
+drop messages, and deny service, but cannot read entry content or entry keys.

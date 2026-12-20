@@ -2,13 +2,14 @@
 
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "lucide-react";
+import { ArrowLeft, Upload, Star, Trash2, X, AlertTriangle, EyeOff, Users, Globe } from "@/components/ui/icons";
 import { DatePicker } from "@/components/ui/DatePicker";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
 import { ConfirmModal } from "@/components/ui/Modal";
 import { PsychedelicSpinner } from "@/components/ui/PsychedelicSpinner";
+import { TagInput } from "@/components/diary/TagInput";
 import { api, computeSha256Base64 } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import type { CipherEnvelope } from "@/lib/crypto/types";
@@ -22,6 +23,7 @@ interface Draft {
     content: string;
     date: string;
     starred: boolean;
+    tags?: string[];
     savedAt: string;
 }
 
@@ -135,6 +137,8 @@ function EditorContent() {
         () => initialDraft?.date ?? new Date().toISOString().slice(0, 10),
     );
     const [starred, setStarred] = useState(() => initialDraft?.starred ?? false);
+    const [tags, setTags] = useState<string[]>(() => initialDraft?.tags ?? []);
+    const [tagSuggestions, setTagSuggestions] = useState<string[]>([]);
     const [visibility, setVisibility] = useState<'private' | 'friends' | 'public'>('private');
     const [images, setImages] = useState<ImageFile[]>([]);
     const [saving, setSaving] = useState(false);
@@ -166,6 +170,7 @@ function EditorContent() {
                 setTitle(entry.title);
                 setDate(entry.occurred_on?.slice(0, 10) || new Date().toISOString().slice(0, 10));
                 setStarred(entry.starred);
+                setTags(entry.tags ?? []);
                 setVisibility(entry.visibility === "public" || entry.visibility === "friends" ? entry.visibility : "private");
 
                 // Try to decrypt and load content
@@ -227,13 +232,27 @@ function EditorContent() {
     useEffect(() => {
         if (!hasContent || saving) return;
         const timer = setTimeout(() => {
-            const draft: Draft = { title, content, date, starred, savedAt: new Date().toISOString() };
+            const draft: Draft = { title, content, date, starred, tags, savedAt: new Date().toISOString() };
             localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
             setDraftSaved(true);
             setTimeout(() => setDraftSaved(false), 2000);
         }, 1000);
         return () => clearTimeout(timer);
-    }, [title, content, date, starred, hasContent, saving]);
+    }, [title, content, date, starred, tags, hasContent, saving]);
+
+    // Tag autocomplete suggestions
+    useEffect(() => {
+        if (state.stage !== "authenticated") return;
+        let cancelled = false;
+        api.getTags()
+            .then((res) => {
+                if (!cancelled) setTagSuggestions((res.tags ?? []).map((tag) => tag.name));
+            })
+            .catch(() => {
+                // Suggestions are optional; ignore failures.
+            });
+        return () => { cancelled = true; };
+    }, [state.stage]);
 
     // Lazy-load entry dates when calendar is first opened, with caching
     useEffect(() => {
@@ -392,6 +411,7 @@ function EditorContent() {
                 occurred_on: date,
                 visibility,
                 word_count: wordCount,
+                tags,
                 entry_key_wrapped_by_master: entryKeyWrapped ?? null,
                 payload_manifest_cipher: manifestCipher ?? null,
                 payload_objects: {
@@ -409,6 +429,7 @@ function EditorContent() {
                     starred: entryPayload.starred,
                     occurred_on: entryPayload.occurred_on,
                     visibility: entryPayload.visibility,
+                    tags: entryPayload.tags,
                 });
 
                 // If the entry is encrypted (non-public), update the payload references
@@ -461,11 +482,12 @@ function EditorContent() {
         } finally {
             setSaving(false);
         }
-    }, [title, content, date, starred, visibility, images, state, router, editId]);
+    }, [title, content, date, starred, tags, visibility, images, state, router, editId]);
 
     const handleClear = () => {
         setTitle("");
         setContent("");
+        setTags([]);
         setImages([]);
         localStorage.removeItem(DRAFT_KEY);
         setClearConfirmOpen(false);
@@ -527,26 +549,27 @@ function EditorContent() {
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
-            <div className="flex flex-1 items-center justify-center min-h-screen">
+            <div data-testid="diary-editor-loading" className="flex flex-1 items-center justify-center min-h-screen">
                 <PsychedelicSpinner size={48} />
             </div>
         );
     }
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="diary-editor-page" className="min-h-screen">
             {/* Header */}
             <div className="psychedelic-bg text-white py-6">
 
                 {/* Master Key Warning Banner */}
                 {missingMasterKey && (
                     <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 py-3">
-                        <div className="bg-amber-500/20 border border-amber-400/30 rounded-xl p-3 flex items-start gap-3">
+                        <div data-testid="diary-editor-missing-master-key-banner" className="bg-amber-500/20 border border-amber-400/30 rounded-xl p-3 flex items-start gap-3">
                             <AlertTriangle className="h-5 w-5 text-amber-300 flex-shrink-0 mt-0.5" />
                             <div>
                                 <p className="text-sm font-medium text-amber-200">{t("diary.new.banner.no_master_key")}</p>
                                 <button
                                     onClick={() => router.push("/auth/master-key")}
+                                    data-testid="diary-editor-set-master-key-button"
                                     className="text-sm text-amber-200 underline hover:no-underline mt-1"
                                 >
                                     {t("diary.banner.set_master_key")}
@@ -557,24 +580,25 @@ function EditorContent() {
                 )}
                 <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center justify-between">
-                        <button onClick={handleBack} className="flex items-center gap-2 text-white/70 hover:text-white transition-colors">
+                        <button onClick={handleBack} data-testid="diary-editor-back-button" className="flex items-center gap-2 text-white/70 hover:text-white transition-colors">
                             <ArrowLeft className="h-5 w-5" />
                             {t("common.back")}
                         </button>
                         <div className="flex items-center gap-2">
                             {draftSaved && (
-                                <span className="text-xs text-white/60 bg-white/10 px-2 py-1 rounded-full">
+                                <span data-testid="diary-editor-draft-saved" className="text-xs text-white/60 bg-white/10 px-2 py-1 rounded-full">
                                     {t("diary.editor.draft_saved")}
                                 </span>
                             )}
                             <button
                                 onClick={() => setStarred(!starred)}
+                                data-testid="diary-editor-star-button"
                                 className={`p-2 rounded-lg transition-colors ${starred ? "text-yellow-400 bg-white/10" : "text-white/50 hover:text-white/80"}`}
                                 aria-label={starred ? t("diary.view.starred") : t("diary.view.not_starred")}
                             >
                                 <Star className={`h-5 w-5 ${starred ? "fill-current" : ""}`} />
                             </button>
-                            <Button variant="ghost" size="sm" onClick={handleSave} loading={saving} className="text-white hover:bg-white/10">
+                            <Button variant="ghost" size="sm" data-testid="diary-editor-save-button" onClick={handleSave} loading={saving} className="text-white hover:bg-white/10">
                                 {saving ? t("diary.editor.saving") : t("diary.editor.save")}
                             </Button>
                         </div>
@@ -586,6 +610,7 @@ function EditorContent() {
             <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6 lg:px-8">
                 <input
                     type="text"
+                    data-testid="diary-editor-title-input"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder={t("diary.editor.title")}
@@ -600,7 +625,16 @@ function EditorContent() {
                     className="mb-6"
                     onOpen={() => setCalendarOpened(true)}
                 />
+                <div className="mb-6">
+                    <TagInput
+                        value={tags}
+                        onChange={setTags}
+                        suggestions={tagSuggestions}
+                        disabled={saving}
+                    />
+                </div>
                 <textarea
+                    data-testid="diary-editor-content-textarea"
                     value={content}
                     onChange={(e) => setContent(e.target.value)}
                     placeholder={t("diary.editor.content")}
@@ -610,9 +644,9 @@ function EditorContent() {
                 />
 
                 <div className="flex items-center gap-4 text-sm text-zinc-400 dark:text-zinc-500 mb-6">
-                    <span>{t("diary.editor.word_count", { count: wordCount })}</span>
+                    <span data-testid="diary-editor-word-count">{t("diary.editor.word_count", { count: wordCount })}</span>
                     <span className="text-zinc-300 dark:text-zinc-600">|</span>
-                    <span>{charCount} chars</span>
+                    <span data-testid="diary-editor-char-count">{charCount} chars</span>
                 </div>
 
                 {/* Visibility Selector */}
@@ -621,6 +655,7 @@ function EditorContent() {
                     <div className="flex gap-2">
                         <button
                             type="button"
+                            data-testid="diary-editor-visibility-private-button"
                             onClick={() => setVisibility("private")}
                             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${visibility === "private"
                                 ? "bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-300 ring-2 ring-purple-400"
@@ -632,6 +667,7 @@ function EditorContent() {
                         </button>
                         <button
                             type="button"
+                            data-testid="diary-editor-visibility-friends-button"
                             onClick={() => setVisibility("friends")}
                             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${visibility === "friends"
                                 ? "bg-green-100 dark:bg-green-900/40 text-green-700 dark:text-green-300 ring-2 ring-green-400"
@@ -643,6 +679,7 @@ function EditorContent() {
                         </button>
                         <button
                             type="button"
+                            data-testid="diary-editor-visibility-public-button"
                             onClick={() => setVisibility("public")}
                             className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 ${visibility === "public"
                                 ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 ring-2 ring-amber-400"
@@ -674,6 +711,7 @@ function EditorContent() {
                 <div className="mb-8">
                     <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">{t("diary.editor.upload_image")}</h3>
                     <div
+                        data-testid="diary-editor-image-dropzone"
                         onDragOver={handleDragOver}
                         onDragLeave={handleDragLeave}
                         onDrop={handleDrop}
@@ -691,6 +729,7 @@ function EditorContent() {
                         <p className="text-zinc-500 dark:text-zinc-400">{t("diary.editor.drag_hint")}</p>
                         <input
                             ref={fileInputRef}
+                            data-testid="diary-editor-image-input"
                             type="file"
                             accept="image/*"
                             multiple
@@ -708,11 +747,13 @@ function EditorContent() {
                                     <img
                                         src={img.url}
                                         alt={img.name}
+                                        data-testid={`diary-editor-image-${i}`}
                                         className="w-full h-32 object-cover cursor-pointer hover:opacity-80 transition-opacity"
                                         onClick={() => setPreviewImage(img.url)}
                                     />
                                     <button
                                         onClick={(e) => { e.stopPropagation(); removeImage(i); }}
+                                        data-testid={`diary-editor-remove-image-${i}`}
                                         className="absolute top-2 right-2 p-2.5 bg-black/50 rounded-full text-white opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100 transition-opacity"
                                         aria-label={`Remove ${img.name}`}
                                     >
@@ -732,6 +773,7 @@ function EditorContent() {
                     <Button
                         variant="danger"
                         size="sm"
+                        data-testid="diary-editor-clear-button"
                         onClick={() => setClearConfirmOpen(true)}
                         disabled={!hasContent}
                         leftIcon={<Trash2 className="h-4 w-4" />}
@@ -739,10 +781,10 @@ function EditorContent() {
                         {t("diary.editor.clear")}
                     </Button>
                     <div className="flex items-center gap-3">
-                        <Button variant="ghost" size="sm" onClick={handleBack}>
+                        <Button variant="ghost" size="sm" data-testid="diary-editor-cancel-button" onClick={handleBack}>
                             {t("common.cancel")}
                         </Button>
-                        <Button variant="primary" size="sm" onClick={handleSave} loading={saving}>
+                        <Button variant="primary" size="sm" data-testid="diary-editor-save-bottom-button" onClick={handleSave} loading={saving}>
                             {t("common.save")}
                         </Button>
                     </div>
@@ -756,6 +798,7 @@ function EditorContent() {
                 title={t("diary.editor.clear")}
                 message={t("diary.editor.clear_confirm")}
                 confirmLabel={t("common.yes")}
+                testId="diary-editor-clear-confirm-modal"
             />
             <ConfirmModal
                 open={exitConfirmOpen}
@@ -764,16 +807,19 @@ function EditorContent() {
                 title={t("common.confirm")}
                 message={t("diary.editor.exit_confirm")}
                 confirmLabel={t("common.yes")}
+                testId="diary-editor-exit-confirm-modal"
             />
 
             {/* Image Preview Overlay */}
             {previewImage && (
                 <div
+                    data-testid="diary-editor-image-preview-overlay"
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm"
                     onClick={() => setPreviewImage(null)}
                 >
                     <button
                         onClick={() => setPreviewImage(null)}
+                        data-testid="diary-editor-image-preview-close-button"
                         className="absolute top-4 right-4 p-2 text-white/70 hover:text-white bg-black/30 rounded-full transition-colors z-10"
                         aria-label="Close preview"
                     >
@@ -796,7 +842,7 @@ export default function DiaryEditorPage() {
     return (
         <Suspense
             fallback={
-                <div className="flex flex-1 items-center justify-center min-h-screen">
+                <div data-testid="diary-editor-suspense-loading" className="flex flex-1 items-center justify-center min-h-screen">
                     <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" />
                 </div>
             }

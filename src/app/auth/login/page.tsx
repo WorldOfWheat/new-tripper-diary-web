@@ -2,7 +2,7 @@
 
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { LogIn, Shield, Fingerprint, KeyRound } from "lucide-react";
+import { LogIn, Shield, Fingerprint, KeyRound } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -86,7 +86,7 @@ function LoginContent() {
 
     if (!apiUrl) {
         return (
-            <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-purple-900 via-pink-900 to-orange-900">
+            <div data-testid="login-missing-api-url" className="flex min-h-screen items-center justify-center bg-gradient-to-br from-purple-900 via-pink-900 to-orange-900">
                 <div className="text-center p-8 max-w-md">
                     <Shield className="h-16 w-16 text-red-400 mx-auto mb-4" />
                     <h1 className="text-2xl font-bold text-white mb-4">{t("error.title")}</h1>
@@ -101,7 +101,7 @@ function LoginContent() {
 
     if (state.stage === "loading" || callbacking) {
         return (
-            <div className="flex min-h-screen items-center justify-center psychedelic-bg">
+            <div data-testid="login-loading" className="flex min-h-screen items-center justify-center psychedelic-bg">
                 <div className="text-center">
                     <div className="h-16 w-16 rounded-full border-4 border-white border-t-transparent animate-spin mx-auto mb-4" />
                     <h1 className="text-2xl font-bold text-white mb-2">{t("auth.fullscreen.title")}</h1>
@@ -112,7 +112,7 @@ function LoginContent() {
     }
 
     return (
-        <div className="flex min-h-screen items-center justify-center psychedelic-bg p-4">
+        <div data-testid="login-page" className="flex min-h-screen items-center justify-center psychedelic-bg p-4">
             <div className="w-full max-w-md">
                 <div className="text-center mb-8">
                     <div className="h-20 w-20 rounded-2xl bg-white/20 backdrop-blur-sm flex items-center justify-center mx-auto mb-4">
@@ -127,7 +127,7 @@ function LoginContent() {
                     <p className="text-white/60 text-center text-sm mb-8">{t("auth.login.subtitle")}</p>
 
                     {(oauthError || error) && (
-                        <div className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm text-center" role="alert">
+                        <div data-testid="login-error" className="bg-red-500/20 border border-red-400/30 rounded-xl p-3 mb-6 text-red-200 text-sm text-center" role="alert">
                             <p>{t("auth.login.error")}</p>
                             {error?.statusCode === 403 && (
                                 <p className="text-xs text-red-300/70 mt-1">{t("auth.login.registration_disabled_hint")}</p>
@@ -143,18 +143,18 @@ function LoginContent() {
                         ) : (
                             <>
                                 {providers.map((provider) => {
-                                    const isKeycloak = provider.provider === "keycloak";
+                                    const isOidc = provider.provider === "oidc";
                                     return (
                                         <Button
                                             key={provider.provider}
+                                            data-testid={`login-oauth-${provider.provider}`}
                                             variant="secondary"
                                             size="lg"
                                             onClick={() => startOAuth(provider.provider)}
-                                            className={isKeycloak
+                                            className={isOidc
                                                 ? "w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
-                                                : "w-full bg-white text-zinc-800 hover:bg-white/90"
-                                            }
-                                            leftIcon={isKeycloak ? <KeyRound className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
+                                                : "w-full bg-white text-zinc-800 hover:bg-white/90"}
+                                            leftIcon={isOidc ? <KeyRound className="h-5 w-5" /> : <LogIn className="h-5 w-5" />}
                                         >
                                             {t(`auth.login.oauth.${provider.provider}`)}
                                         </Button>
@@ -181,6 +181,7 @@ function LoginContent() {
                         <Button
                             variant="secondary"
                             size="lg"
+                            data-testid="login-passkey-button"
                             onClick={() => loginWithPasskey().catch((err) => setError({ message: err instanceof Error ? err.message : t("auth.login.passkey_error") }))}
                             className="w-full bg-white/10 text-white hover:bg-white/20 border border-white/30"
                             leftIcon={<Fingerprint className="h-5 w-5" />}
@@ -203,7 +204,7 @@ export default function LoginPage() {
     return (
         <Suspense
             fallback={
-                <div className="flex min-h-screen items-center justify-center psychedelic-bg">
+                <div data-testid="login-suspense-loading" className="flex min-h-screen items-center justify-center psychedelic-bg">
                     <div className="text-center">
                         <div className="h-16 w-16 rounded-full border-4 border-white border-t-transparent animate-spin mx-auto mb-4" />
                         <p className="text-white/70">Loading...</p>

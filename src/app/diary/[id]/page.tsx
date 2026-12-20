@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, AlertTriangle, X } from "lucide-react";
+import { ArrowLeft, Edit3, Star, Trash2, Image as ImageIcon, Calendar, AlertTriangle, X } from "@/components/ui/icons";
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
@@ -204,23 +204,24 @@ export default function DiaryViewPage() {
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
-            <div className="flex flex-1 items-center justify-center min-h-screen" role="status">
+            <div data-testid="diary-detail-loading" className="flex flex-1 items-center justify-center min-h-screen" role="status">
                 <div className="h-12 w-12 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" aria-hidden="true" />
             </div>
         );
     }
 
     return (
-        <div id="main-content" className="min-h-screen">
+        <div id="main-content" data-testid="diary-detail-page" className="min-h-screen">
             <div className="psychedelic-bg text-white py-8">
                 {missingMasterKey && (
                     <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8 pb-4" role="alert">
-                        <div className="bg-amber-500/20 border border-amber-400/30 rounded-xl p-3 flex items-start gap-3">
+                        <div data-testid="diary-detail-missing-master-key-banner" className="bg-amber-500/20 border border-amber-400/30 rounded-xl p-3 flex items-start gap-3">
                             <AlertTriangle className="h-5 w-5 text-amber-300 flex-shrink-0 mt-0.5" aria-hidden="true" />
                             <div>
                                 <p className="text-sm font-medium text-amber-200">{t("diary.view.no_master_key")}</p>
                                 <button
                                     onClick={() => router.push("/auth/master-key")}
+                                    data-testid="diary-detail-set-master-key-button"
                                     className="text-sm text-amber-200 underline hover:no-underline mt-1"
                                 >
                                     {t("diary.banner.set_master_key")}
@@ -232,6 +233,7 @@ export default function DiaryViewPage() {
                 <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
                     <button
                         onClick={() => router.back()}
+                        data-testid="diary-detail-back-button"
                         className="flex items-center gap-2 text-white/70 hover:text-white transition-colors mb-4"
                         aria-label={t("diary.view.back")}
                     >
@@ -243,18 +245,18 @@ export default function DiaryViewPage() {
 
             <div className="mx-auto max-w-3xl px-4 py-8 sm:px-6 lg:px-8">
                 {loading ? (
-                    <div className="flex justify-center py-16" role="status">
+                    <div data-testid="diary-detail-spinner" className="flex justify-center py-16" role="status">
                         <div className="h-10 w-10 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" aria-hidden="true" />
                     </div>
                 ) : error ? (
-                    <div className="text-center py-16" role="alert">
+                    <div data-testid="diary-detail-error" className="text-center py-16" role="alert">
                         <p className="text-red-500 mb-4">{error}</p>
-                        <Button variant="outline" onClick={() => router.push("/diary")}>
+                        <Button variant="outline" data-testid="diary-detail-back-button-error" onClick={() => router.push("/diary")}>
                             {t("diary.view.back")}
                         </Button>
                     </div>
                 ) : entry ? (
-                    <article>
+                    <article data-testid="diary-detail-article">
                         <div className="flex items-center justify-between mb-8">
                             <div className="flex items-center gap-3">
                                 {entry.starred && <Star className="h-5 w-5 text-yellow-500 fill-current" aria-label={t("diary.view.starred")} />}
@@ -270,6 +272,7 @@ export default function DiaryViewPage() {
                                     <Button
                                         variant="ghost"
                                         size="sm"
+                                        data-testid="diary-detail-edit-button"
                                         onClick={() => router.push(`/diary/new?edit=${id}`)}
                                         leftIcon={<Edit3 className="h-4 w-4" />}
                                     >
@@ -278,6 +281,7 @@ export default function DiaryViewPage() {
                                     <Button
                                         variant="danger"
                                         size="sm"
+                                        data-testid="diary-detail-delete-button"
                                         onClick={() => setDeleteOpen(true)}
                                         leftIcon={<Trash2 className="h-4 w-4" />}
                                     >
@@ -287,9 +291,25 @@ export default function DiaryViewPage() {
                             )}
                         </div>
 
-                        <h1 className="text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-6">
+                        <h1 data-testid="diary-detail-title" className="text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-4">
                             {entry.title || "Untitled"}
                         </h1>
+
+                        {entry.tags && entry.tags.length > 0 && (
+                            <div className="flex flex-wrap gap-2 mb-6">
+                                {entry.tags.map((tag) => (
+                                    <button
+                                        key={tag}
+                                        type="button"
+                                        data-testid={`diary-detail-tag-${tag}`}
+                                        onClick={() => router.push(`/diary?tag=${encodeURIComponent(tag)}`)}
+                                        className="inline-flex items-center rounded-full bg-purple-100 dark:bg-purple-900/40 px-3 py-1 text-sm text-purple-700 dark:text-purple-300 hover:bg-purple-200 dark:hover:bg-purple-800 transition-colors"
+                                    >
+                                        #{tag}
+                                    </button>
+                                ))}
+                            </div>
+                        )}
 
                         {decryptedContent !== null && decryptedContent.startsWith("⚠") && (
                             <div className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-700/30 rounded-2xl p-6 mb-6 flex items-start gap-4" role="alert">
@@ -303,13 +323,13 @@ export default function DiaryViewPage() {
                             </div>
                         )}
 
-                        <div className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border mb-8">
+                        <div data-testid="diary-detail-content-card" className="bg-white dark:bg-zinc-900 rounded-2xl p-8 psychedelic-border mb-8">
                             {decrypting ? (
-                                <div className="flex items-center justify-center py-8" role="status">
+                                <div data-testid="diary-detail-decrypting" className="flex items-center justify-center py-8" role="status">
                                     <div className="h-8 w-8 rounded-full border-4 border-purple-500 border-t-transparent animate-spin" aria-hidden="true" />
                                 </div>
                             ) : decryptedContent !== null && !decryptedContent.startsWith("⚠") ? (
-                                <div className="max-w-none">
+                                <div data-testid="diary-detail-content" className="max-w-none">
                                     {decryptedContent.split('\n').map((line, i) => (
                                         <p key={i} className="text-zinc-700 dark:text-zinc-300 text-xl leading-relaxed break-words whitespace-pre-wrap">
                                             {line || '\u00A0'}
@@ -328,7 +348,7 @@ export default function DiaryViewPage() {
                         </div>
 
                         {imageUrls.length > 0 && (
-                            <section aria-label={t("diary.view.images")}>
+                            <section data-testid="diary-detail-images" aria-label={t("diary.view.images")}>
                                 <h2 className="text-lg font-semibold text-zinc-900 dark:text-zinc-100 mb-4 flex items-center gap-2">
                                     <ImageIcon className="h-5 w-5 text-purple-500" aria-hidden="true" />
                                     {t("diary.view.images")}
@@ -340,6 +360,7 @@ export default function DiaryViewPage() {
                                             key={i}
                                             src={url}
                                             alt={`${t("diary.view.images")} ${i + 1}`}
+                                            data-testid={`diary-detail-image-${i}`}
                                             className="rounded-xl w-full h-64 object-cover cursor-pointer hover:opacity-90 transition-opacity"
                                             onClick={() => setPreviewImage(url)}
                                         />
@@ -349,7 +370,7 @@ export default function DiaryViewPage() {
                         )}
                     </article>
                 ) : (
-                    <div className="text-center py-16">
+                    <div data-testid="diary-detail-not-found" className="text-center py-16">
                         <p className="text-zinc-500 dark:text-zinc-400">{t("not_found.desc")}</p>
                     </div>
                 )}
@@ -363,10 +384,12 @@ export default function DiaryViewPage() {
                 message={t("diary.view.delete_confirm")}
                 confirmLabel={t("diary.delete")}
                 loading={deleting}
+                testId="diary-detail-delete-confirm-modal"
             />
 
             {previewImage && (
                 <div
+                    data-testid="diary-detail-image-preview-overlay"
                     className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm"
                     onClick={() => setPreviewImage(null)}
                     onKeyDown={(e) => { if (e.key === "Escape") setPreviewImage(null); }}
@@ -377,6 +400,7 @@ export default function DiaryViewPage() {
                 >
                     <button
                         onClick={() => setPreviewImage(null)}
+                        data-testid="diary-detail-image-preview-close-button"
                         className="absolute top-4 right-4 p-2 text-white/70 hover:text-white bg-black/30 rounded-full transition-colors z-10"
                         aria-label="Close preview"
                     >

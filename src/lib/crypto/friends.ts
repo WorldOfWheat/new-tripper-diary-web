@@ -1,10 +1,12 @@
 import sodium from 'libsodium-wrappers-sumo';
 import { CipherEnvelope, KeyPair } from './types';
 import { fromBase64, ready, toBase64 } from './utils';
+import { decryptPrivateKey, encryptPrivateKey } from './identity';
 import { secureStorage } from '@/lib/storage';
 import { api } from '@/lib/api';
 
 const SHARED_SECRETS_KEY = "tripper_friend_secrets";
+const PENDING_HANDSHAKES_KEY = "tripper_pending_handshakes_v3";
 
 interface StoredSecret {
   userId: string;
@@ -13,7 +15,130 @@ interface StoredSecret {
 }
 
 /**
- * Gets or initializes the shared secrets map from IndexedDB
+ * Context for the interactive `handshake-v3` key agreement.
+ *
+ * `handshake-v3` replaces the prekey-based X3DH flow with a two-pass exchange:
+ * the initiator sends an ephemeral key first, and the responder replies with its
+ * own ephemeral key. Both sides then derive the shared secret from three DH
+ * outputs. No prekeys are published, claimed, or stored.
+ */
+export interface HandshakeContext {
+  protocol: "tripper-dh-v3";
+  initiatorSigningPublicKeyB64: string;
+  recipientSigningPublicKeyB64: string;
+}
+
+/** An outgoing friend request whose reply has not arrived yet. */
+export interface PendingHandshake {
+  friendRequestId: string;
+  recipientUserId: string;
+  recipientDisplayName?: string;
+  /**
+   * The initiator's ephemeral X25519 private key wrapped by the Master Key.
+   * The plaintext key never touches IndexedDB.
+   */
+  wrappedEphemeralPrivateKey?: CipherEnvelope;
+  /** Legacy plaintext field from before cross-device recovery. */
+  ephemeralPrivateKeyB64?: string;
+  initiatorSigningPublicKeyB64: string;
+  recipientSigningPublicKeyB64: string;
+  createdAt: number;
+}
+
+// ── handshake-v3 encoding helpers ──────────────────────────────────────
+//
+// Every variable-length field is length-prefixed so the concatenation is
+// unambiguous. This is deliberately explicit instead of JSON, which does not
+// guarantee a canonical byte representation across clients.
+
+function concatBytes(parts: Uint8Array[]): Uint8Array {
+  const total = parts.reduce((sum, part) => sum + part.length, 0);
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
+}
+
+function utf8(value: string): Uint8Array {
+  return new TextEncoder().encode(value);
+}
+
+function u32(value: number): Uint8Array {
+  const out = new Uint8Array(4);
+  new DataView(out.buffer).setUint32(0, value >>> 0, false);
+  return out;
+}
+
+function lengthPrefixed(bytes: Uint8Array): Uint8Array {
+  return concatBytes([u32(bytes.length), bytes]);
+}
+
+function serializeEnvelope(envelope: CipherEnvelope): Uint8Array {
+  return concatBytes([
+    lengthPrefixed(utf8(envelope.alg)),
+    u32(envelope.version),
+    lengthPrefixed(fromBase64(envelope.nonce_b64)),
+    lengthPrefixed(fromBase64(envelope.ciphertext_b64)),
+    lengthPrefixed(
+      envelope.aad_b64 ? fromBase64(envelope.aad_b64) : new Uint8Array(0),
+    ),
+  ]);
+}
+
+function handshakeContextBytes(context: HandshakeContext): Uint8Array {
+  return concatBytes([
+    lengthPrefixed(utf8(context.protocol)),
+    lengthPrefixed(fromBase64(context.initiatorSigningPublicKeyB64)),
+    lengthPrefixed(fromBase64(context.recipientSigningPublicKeyB64)),
+  ]);
+}
+
+/** Initiator transcript: bind the context and the initiator's ephemeral key. */
+function buildInitiatorTranscript(
+  context: HandshakeContext,
+  initiatorEphemeralPublicKey: Uint8Array,
+): Uint8Array {
+  return concatBytes([
+    handshakeContextBytes(context),
+    lengthPrefixed(utf8("initiator")),
+    lengthPrefixed(initiatorEphemeralPublicKey),
+  ]);
+}
+
+/** Responder transcript: bind the context, both ephemeral keys, and the ciphertext. */
+function buildResponderTranscript(
+  context: HandshakeContext,
+  initiatorEphemeralPublicKey: Uint8Array,
+  recipientEphemeralPublicKey: Uint8Array,
+  payloadCipher: CipherEnvelope,
+): Uint8Array {
+  return concatBytes([
+    handshakeContextBytes(context),
+    lengthPrefixed(utf8("responder")),
+    lengthPrefixed(initiatorEphemeralPublicKey),
+    lengthPrefixed(recipientEphemeralPublicKey),
+    lengthPrefixed(serializeEnvelope(payloadCipher)),
+  ]);
+}
+
+/** handshake-v3 KDF over the three DH outputs and the transcript context. */
+function deriveSharedSecretV3(
+  dhOutputs: Uint8Array[],
+  context: HandshakeContext,
+): Uint8Array {
+  const material = concatBytes([
+    lengthPrefixed(utf8("tripper-dh-v3-kdf")),
+    lengthPrefixed(handshakeContextBytes(context)),
+    ...dhOutputs.map(lengthPrefixed),
+  ]);
+  return sodium.crypto_generichash(32, material, null);
+}
+
+/**
+ * Gets or initializes the shared secrets map from IndexedDB.
  */
 async function getSecretsMap(): Promise<Record<string, StoredSecret>> {
   try {
@@ -32,36 +157,41 @@ export async function storeSharedSecret(
   userId: string,
   sharedSecret: Uint8Array,
   masterKey?: Uint8Array,
-): Promise<void> {
-  const map = await getSecretsMap();
-  map[userId] = {
-    userId,
-    sharedSecretB64: toBase64(sharedSecret),
-    createdAt: Date.now(),
-  };
-  await secureStorage.setItem(SHARED_SECRETS_KEY, JSON.stringify(map));
+): Promise<boolean> {
+  // Upload first. A handshake-derived secret must never exist only in this
+  // browser, so a failed upload must not leave a local-only copy behind.
+  if (!masterKey) return false;
 
-  // Upload wrapped copy to server for persistence
-  if (masterKey) {
-    try {
-      const { encryptPrivateKey } = await import('@/lib/crypto/identity');
-      const wrapped = await encryptPrivateKey(masterKey, sharedSecret);
-      await api.putFriendSecret(userId, wrapped);
-    } catch {
-      // Best-effort: secret is still saved locally
-    }
+  try {
+    const wrapped = await encryptPrivateKey(masterKey, sharedSecret);
+    await api.putFriendSecret(userId, wrapped);
+  } catch {
+    return false;
   }
+
+  try {
+    const map = await getSecretsMap();
+    map[userId] = {
+      userId,
+      sharedSecretB64: toBase64(sharedSecret),
+      createdAt: Date.now(),
+    };
+    await secureStorage.setItem(SHARED_SECRETS_KEY, JSON.stringify(map));
+  } catch {
+    // The encrypted server copy already exists; the local cache is optional.
+  }
+
+  return true;
 }
 
 /**
  * Retrieves a shared secret for a friend from IndexedDB.
- * Falls back to fetching from server if not found locally.
+ * Falls back to fetching from the server if not found locally.
  */
 export async function loadSharedSecret(
   userId: string,
   masterKey?: Uint8Array,
 ): Promise<Uint8Array | null> {
-  // Try local IndexedDB first
   const map = await getSecretsMap();
   const stored = map[userId];
   if (stored) {
@@ -72,7 +202,6 @@ export async function loadSharedSecret(
     }
   }
 
-  // Fallback: try server if master key is available
   if (masterKey) {
     try {
       const { decryptPrivateKey } = await import('@/lib/crypto/identity');
@@ -86,7 +215,6 @@ export async function loadSharedSecret(
           aad_b64: undefined,
           version: found.wrapped_secret.version,
         });
-        // Cache locally for next time
         map[userId] = {
           userId,
           sharedSecretB64: toBase64(secret),
@@ -103,8 +231,182 @@ export async function loadSharedSecret(
   return null;
 }
 
+// ── Pending outgoing handshakes ────────────────────────────────────────
+//
+// The initiator cannot derive the shared secret until the responder's reply
+// arrives. Until then, its ephemeral private key must be kept locally.
+
+async function getPendingMap(): Promise<Record<string, PendingHandshake>> {
+  try {
+    const raw = await secureStorage.getItem(PENDING_HANDSHAKES_KEY);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Wrap an initiator ephemeral private key with the Master Key. */
+export async function wrapPendingHandshakeKey(
+  masterKey: Uint8Array,
+  ephemeralPrivateKey: Uint8Array,
+): Promise<CipherEnvelope> {
+  return encryptPrivateKey(masterKey, ephemeralPrivateKey);
+}
+
+/** Unwrap a stored or server-fetched pending-handshake private key. */
+export async function unwrapPendingHandshakeKey(
+  masterKey: Uint8Array,
+  envelope: CipherEnvelope,
+): Promise<Uint8Array> {
+  return decryptPrivateKey(masterKey, envelope);
+}
+
+/** Resolve a pending handshake's private key, supporting legacy plaintext rows. */
+export async function resolvePendingHandshakeKey(
+  masterKey: Uint8Array,
+  pending: PendingHandshake,
+): Promise<Uint8Array | null> {
+  if (pending.wrappedEphemeralPrivateKey) {
+    return unwrapPendingHandshakeKey(masterKey, pending.wrappedEphemeralPrivateKey);
+  }
+  if (pending.ephemeralPrivateKeyB64) {
+    return fromBase64(pending.ephemeralPrivateKeyB64);
+  }
+  return null;
+}
+
 /**
- * Generates an Ephemeral Key Pair (X25519) for the Sender during a Handshake.
+ * Upload any shared secret that currently exists only in this browser.
+ * Returns counts so callers can decide whether it is safe to continue with a
+ * re-key or to defer until the network is available.
+ */
+export async function syncSharedSecretsToServer(
+  masterKey: Uint8Array,
+): Promise<{ uploaded: number; failed: number }> {
+  const map = await getSecretsMap();
+  const ids = Object.keys(map);
+  if (ids.length === 0) return { uploaded: 0, failed: 0 };
+
+  const server = await api.getFriendSecrets();
+  const serverIds = new Set(server.secrets.map((s) => s.friend_user_id));
+  let uploaded = 0;
+  let failed = 0;
+
+  for (const id of ids) {
+    if (serverIds.has(id)) continue;
+    try {
+      const wrapped = await encryptPrivateKey(
+        masterKey,
+        fromBase64(map[id].sharedSecretB64),
+      );
+      await api.putFriendSecret(id, wrapped);
+      uploaded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  return { uploaded, failed };
+}
+
+/**
+ * Upload local pending-handshake keys (including legacy plaintext rows) so a
+ * handshake never exists only in this browser. Rows that succeed are converted
+ * to the wrapped format; the failure count is returned for the caller.
+ */
+export async function uploadLocalPendingHandshakes(
+  masterKey: Uint8Array,
+): Promise<{ uploaded: number; failed: number }> {
+  const map = await getPendingMap();
+  let uploaded = 0;
+  let failed = 0;
+  let changed = false;
+
+  for (const pending of Object.values(map)) {
+    try {
+      let wrapped = pending.wrappedEphemeralPrivateKey;
+      if (!wrapped && pending.ephemeralPrivateKeyB64) {
+        wrapped = await wrapPendingHandshakeKey(
+          masterKey,
+          fromBase64(pending.ephemeralPrivateKeyB64),
+        );
+      }
+      if (!wrapped) continue;
+
+      await api.putPendingEphemeralKey(pending.friendRequestId, wrapped);
+      if (!pending.wrappedEphemeralPrivateKey) {
+        pending.wrappedEphemeralPrivateKey = wrapped;
+        delete pending.ephemeralPrivateKeyB64;
+        changed = true;
+      }
+      uploaded += 1;
+    } catch {
+      failed += 1;
+    }
+  }
+
+  if (changed) {
+    await secureStorage.setItem(PENDING_HANDSHAKES_KEY, JSON.stringify(map));
+  }
+
+  return { uploaded, failed };
+}
+
+/**
+ * Re-wrap locally cached pending-handshake keys after a Master Key change.
+ * Rows whose wrapped key cannot be re-wrapped are dropped so the server copy
+ * (which /me/re-key has already re-wrapped) can be restored on the next load.
+ * Legacy plaintext rows are left untouched.
+ */
+export async function rewrapLocalPendingHandshakes(
+  oldMasterKey: Uint8Array,
+  newMasterKey: Uint8Array,
+): Promise<void> {
+  const map = await getPendingMap();
+  let changed = false;
+
+  for (const [requestId, pending] of Object.entries(map)) {
+    if (!pending.wrappedEphemeralPrivateKey) continue;
+    try {
+      const key = await unwrapPendingHandshakeKey(
+        oldMasterKey,
+        pending.wrappedEphemeralPrivateKey,
+      );
+      pending.wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
+        newMasterKey,
+        key,
+      );
+      changed = true;
+    } catch {
+      delete map[requestId];
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    await secureStorage.setItem(PENDING_HANDSHAKES_KEY, JSON.stringify(map));
+  }
+}
+
+export async function storePendingHandshake(pending: PendingHandshake): Promise<void> {
+  const map = await getPendingMap();
+  map[pending.friendRequestId] = pending;
+  await secureStorage.setItem(PENDING_HANDSHAKES_KEY, JSON.stringify(map));
+}
+
+export async function listPendingHandshakes(): Promise<PendingHandshake[]> {
+  const map = await getPendingMap();
+  return Object.values(map).sort((a, b) => a.createdAt - b.createdAt);
+}
+
+export async function removePendingHandshake(friendRequestId: string): Promise<void> {
+  const map = await getPendingMap();
+  delete map[friendRequestId];
+  await secureStorage.setItem(PENDING_HANDSHAKES_KEY, JSON.stringify(map));
+}
+
+/**
+ * Generates an Ephemeral Key Pair (X25519) for a handshake step.
  */
 export const generateEphemeralKeyPair = async (): Promise<KeyPair> => {
   await ready();
@@ -116,18 +418,16 @@ export const generateEphemeralKeyPair = async (): Promise<KeyPair> => {
 };
 
 /**
- * Computes the Shared Secret using Diffie-Hellman Key Exchange (X25519).
+ * Computes a single X25519 DH output, hashed with BLAKE2b.
  */
 export const generateSharedSecret = async (myPrivateKey: Uint8Array, theirPublicKey: Uint8Array): Promise<Uint8Array> => {
   await ready();
   const rawSharedSecret = sodium.crypto_scalarmult(myPrivateKey, theirPublicKey);
-  const hashedSharedSecret = sodium.crypto_generichash(
+  return sodium.crypto_generichash(
     sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES,
     rawSharedSecret,
     null
   );
-
-  return hashedSharedSecret;
 };
 
 /**
@@ -168,7 +468,6 @@ export const decryptWithSharedSecret = async (sharedSecret: Uint8Array, envelope
 
 /**
  * Encrypts an entry key for sharing with a friend using the shared secret.
- * Returns a CipherEnvelope that can be stored in the Share table.
  */
 export async function encryptEntryKeyForFriend(
   friendUserId: string,
@@ -193,173 +492,186 @@ export async function decryptEntryKeyFromFriend(
   return await decryptWithSharedSecret(secret, envelope);
 }
 
-/**
- * Combines multiple DH outputs into a single shared secret.
- *
- * Each DH result is concatenated in a fixed order and then hashed, so both sides
- * derive the same key as long as they agree on the ordering.
- */
-async function combineDhOutputs(outputs: Uint8Array[]): Promise<Uint8Array> {
-  await ready();
-  const total = outputs.reduce((sum, o) => sum + o.length, 0);
-  const concatenated = new Uint8Array(total);
-  let offset = 0;
-  for (const o of outputs) {
-    concatenated.set(o, offset);
-    offset += o.length;
-  }
-  return sodium.crypto_generichash(
-    sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES,
-    concatenated,
-    null,
-  );
+// ── handshake-v3 steps ─────────────────────────────────────────────────
+
+export interface StartInitiatorHandshakeParams {
+  initiatorSigningPublicKeyB64: string;
+  initiatorSigningPrivateKey: Uint8Array;
+  recipientSigningPublicKeyB64: string;
+}
+
+export interface StartInitiatorHandshakeResult {
+  ephemeralPublicKeyB64: string;
+  ephemeralPrivateKeyB64: string;
+  signatureB64: string;
 }
 
 /**
- * Performs sender-side key agreement for a friend request.
- *
- * When the recipient's one-time prekey is supplied, this performs the full
- * X3DH triple/quadruple DH so the shared secret is bound to BOTH parties'
- * long-term identity keys AND the recipient's one-time prekey:
- *
- *   DH1 = DH(IK_A, SPK_B)   our identity agreement key  × their signed prekey
- *   DH2 = DH(EK_A, IK_B)    our ephemeral key           × their identity agreement key
- *   DH3 = DH(EK_A, SPK_B)   our ephemeral key           × their signed prekey
- *   DH4 = DH(EK_A, OPK_B)   our ephemeral key           × their one-time prekey
- *
- * Without a prekey it degrades to the legacy single DH (DH2 only), which keeps
- * backward compatibility with recipients that have no prekeys available.
- *
- * @param agreementPrivateKey - Our X25519 identity key agreement private key
- * @param signingPrivateKey - Our Ed25519 identity signing private key
- * @param recipientAgreementPublicKeyB64 - Recipient's X25519 identity agreement public key (base64)
- * @param recipientPrekeyPublicKeyB64 - Recipient's claimed one-time prekey public key (base64), optional
+ * Initiator step 1: generate an ephemeral key and sign the initial transcript.
+ * The shared secret cannot be derived yet; it needs the responder's reply.
  */
-export async function performSenderKeyAgreement(
-  agreementPrivateKey: Uint8Array,
-  signingPrivateKey: Uint8Array,
-  recipientAgreementPublicKeyB64: string,
-  recipientPrekeyPublicKeyB64?: string,
-): Promise<{
+export async function startInitiatorHandshake(
+  params: StartInitiatorHandshakeParams,
+): Promise<StartInitiatorHandshakeResult> {
+  await ready();
+  const context: HandshakeContext = {
+    protocol: "tripper-dh-v3",
+    initiatorSigningPublicKeyB64: params.initiatorSigningPublicKeyB64,
+    recipientSigningPublicKeyB64: params.recipientSigningPublicKeyB64,
+  };
+
+  const ephemeral = await generateEphemeralKeyPair();
+  const transcript = buildInitiatorTranscript(context, ephemeral.publicKey);
+  const signature = sodium.crypto_sign_detached(transcript, params.initiatorSigningPrivateKey);
+
+  return {
+    ephemeralPublicKeyB64: toBase64(ephemeral.publicKey),
+    ephemeralPrivateKeyB64: toBase64(ephemeral.privateKey),
+    signatureB64: toBase64(signature),
+  };
+}
+
+export interface AcceptResponderHandshakeParams {
+  /** Sender (initiator) identity keys. */
+  initiatorSigningPublicKeyB64: string;
+  initiatorAgreementPublicKeyB64: string;
+  initiatorEphemeralPublicKeyB64: string;
+  initiatorSignatureB64: string;
+  /** Our (responder) identity keys. */
+  recipientSigningPublicKeyB64: string;
+  recipientSigningPrivateKey: Uint8Array;
+  recipientAgreementPrivateKey: Uint8Array;
+}
+
+export interface AcceptResponderHandshakeResult {
   ephemeralPublicKeyB64: string;
   payloadCipher: CipherEnvelope;
   signatureB64: string;
   sharedSecret: Uint8Array;
-  usedPrekey: boolean;
-}> {
-  await ready();
-
-  // Generate ephemeral key pair
-  const ephemeral = await generateEphemeralKeyPair();
-  const recipientAgreementKey = fromBase64(recipientAgreementPublicKeyB64);
-
-  let sharedSecret: Uint8Array;
-  const usedPrekey = Boolean(recipientPrekeyPublicKeyB64);
-
-  if (recipientPrekeyPublicKeyB64) {
-    const recipientPrekey = fromBase64(recipientPrekeyPublicKeyB64);
-
-    // DH1: our long-term identity agreement key × their prekey
-    const dh1 = await generateSharedSecret(agreementPrivateKey, recipientPrekey);
-    // DH2: our ephemeral key × their long-term identity agreement key
-    const dh2 = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
-    // DH3: our ephemeral key × their prekey
-    const dh3 = await generateSharedSecret(ephemeral.privateKey, recipientPrekey);
-    // DH4: our ephemeral key × their one-time prekey (same key here, since the
-    // signed prekey doubles as the one-time prekey in this implementation)
-    const dh4 = await generateSharedSecret(ephemeral.privateKey, recipientPrekey);
-
-    sharedSecret = await combineDhOutputs([dh1, dh2, dh3, dh4]);
-  } else {
-    // Legacy single DH: DH(ephemeral_sk, identity_pk)
-    sharedSecret = await generateSharedSecret(ephemeral.privateKey, recipientAgreementKey);
-  }
-
-  // Encrypt the "greeting" using shared secret to prove possession
-  const greeting = JSON.stringify({
-    type: "handshake-v1",
-    timestamp: Date.now(),
-  });
-  const payloadCipher = await encryptWithSharedSecret(sharedSecret, sodium.from_string(greeting));
-
-  // Sign the ephemeral public key with our identity (Ed25519) signing key
-  const ephemeralPubB64 = toBase64(ephemeral.publicKey);
-  const signature = sodium.crypto_sign_detached(ephemeral.publicKey, signingPrivateKey);
-  const signatureB64 = toBase64(signature);
-
-  return {
-    ephemeralPublicKeyB64: ephemeralPubB64,
-    payloadCipher,
-    signatureB64,
-    sharedSecret,
-    usedPrekey,
-  };
 }
 
 /**
- * Performs receiver-side key agreement for a friend request.
- *
- * When our one-time prekey private key is supplied, this mirrors the sender's
- * X3DH quadruple DH exactly:
- *
- *   DH1 = DH(SPK_B, IK_A)   our prekey                 × sender's identity agreement key
- *   DH2 = DH(IK_B, EK_A)    our identity agreement key × sender's ephemeral key
- *   DH3 = DH(SPK_B, EK_A)   our prekey                 × sender's ephemeral key
- *   DH4 = DH(OPK_B, EK_A)   our one-time prekey        × sender's ephemeral key
- *
- * Without a prekey it degrades to the legacy single DH (DH2 only).
- *
- * @param identityPrivateKey - Our X25519 identity key agreement private key
- * @param senderEphemeralPublicKeyB64 - Sender's ephemeral public key (X25519, base64)
- * @param senderSignatureB64 - Sender's Ed25519 signature over their ephemeral key (base64)
- * @param senderIdentityPublicKeyB64 - Sender's Ed25519 signing public key (base64)
- * @param senderAgreementPublicKeyB64 - Sender's X25519 identity agreement public key (base64), optional
- * @param prekeyPrivateKey - Our one-time prekey private key, optional
+ * Responder step: verify the initiator's signature, generate our ephemeral key,
+ * derive the shared secret, and produce the signed reply.
  */
-export async function performReceiverKeyAgreement(
-  identityPrivateKey: Uint8Array,
-  senderEphemeralPublicKeyB64: string,
-  senderSignatureB64: string,
-  senderIdentityPublicKeyB64: string,
-  senderAgreementPublicKeyB64?: string,
-  prekeyPrivateKey?: Uint8Array,
-): Promise<Uint8Array> {
+export async function acceptResponderHandshake(
+  params: AcceptResponderHandshakeParams,
+): Promise<AcceptResponderHandshakeResult> {
   await ready();
+  const context: HandshakeContext = {
+    protocol: "tripper-dh-v3",
+    initiatorSigningPublicKeyB64: params.initiatorSigningPublicKeyB64,
+    recipientSigningPublicKeyB64: params.recipientSigningPublicKeyB64,
+  };
 
-  const senderEphemeralKey = fromBase64(senderEphemeralPublicKeyB64);
-  const senderSignature = fromBase64(senderSignatureB64);
-  const senderIdentityKey = fromBase64(senderIdentityPublicKeyB64);
+  const initiatorEphemeral = fromBase64(params.initiatorEphemeralPublicKeyB64);
+  const initiatorSignature = fromBase64(params.initiatorSignatureB64);
 
-  // Verify the sender's signature on their ephemeral key
+  // Verify the initiator's signature BEFORE doing any DH work.
+  const initiatorTranscript = buildInitiatorTranscript(context, initiatorEphemeral);
   const valid = sodium.crypto_sign_verify_detached(
-    senderSignature,
-    senderEphemeralKey,
-    senderIdentityKey
+    initiatorSignature,
+    initiatorTranscript,
+    fromBase64(params.initiatorSigningPublicKeyB64),
   );
-
   if (!valid) {
     throw new Error("Invalid handshake signature");
   }
 
-  if (prekeyPrivateKey && senderAgreementPublicKeyB64) {
-    const senderAgreementKey = fromBase64(senderAgreementPublicKeyB64);
+  const initiatorAgreement = fromBase64(params.initiatorAgreementPublicKeyB64);
+  const ephemeral = await generateEphemeralKeyPair();
 
-    // DH1: our prekey × sender's identity agreement key
-    const dh1 = await generateSharedSecret(prekeyPrivateKey, senderAgreementKey);
-    // DH2: our identity agreement key × sender's ephemeral key
-    const dh2 = await generateSharedSecret(identityPrivateKey, senderEphemeralKey);
-    // DH3: our prekey × sender's ephemeral key
-    const dh3 = await generateSharedSecret(prekeyPrivateKey, senderEphemeralKey);
-    // DH4: our one-time prekey × sender's ephemeral key
-    const dh4 = await generateSharedSecret(prekeyPrivateKey, senderEphemeralKey);
+  // DH1 = DH(IK_A, EK_B)  — binds the initiator identity to the responder ephemeral
+  // DH2 = DH(EK_A, IK_B)  — binds the responder identity to the initiator ephemeral
+  // DH3 = DH(EK_A, EK_B)  — binds both ephemerals
+  const dh1 = await generateSharedSecret(ephemeral.privateKey, initiatorAgreement);
+  const dh2 = await generateSharedSecret(params.recipientAgreementPrivateKey, initiatorEphemeral);
+  const dh3 = await generateSharedSecret(ephemeral.privateKey, initiatorEphemeral);
+  const sharedSecret = deriveSharedSecretV3([dh1, dh2, dh3], context);
 
-    return await combineDhOutputs([dh1, dh2, dh3, dh4]);
-  }
+  const greeting = JSON.stringify({
+    type: "handshake-v3",
+    timestamp: Date.now(),
+  });
+  const payloadCipher = await encryptWithSharedSecret(
+    sharedSecret,
+    sodium.from_string(greeting),
+  );
 
-  // Legacy single DH: DH(identity_sk, ephemeral_pk)
-  return await generateSharedSecret(identityPrivateKey, senderEphemeralKey);
+  const responderTranscript = buildResponderTranscript(
+    context,
+    initiatorEphemeral,
+    ephemeral.publicKey,
+    payloadCipher,
+  );
+  const signature = sodium.crypto_sign_detached(
+    responderTranscript,
+    params.recipientSigningPrivateKey,
+  );
+
+  return {
+    ephemeralPublicKeyB64: toBase64(ephemeral.publicKey),
+    payloadCipher,
+    signatureB64: toBase64(signature),
+    sharedSecret,
+  };
 }
 
-// Backwards-compatible aliases
+export interface CompleteInitiatorHandshakeParams {
+  initiatorSigningPublicKeyB64: string;
+  recipientSigningPublicKeyB64: string;
+  initiatorAgreementPrivateKey: Uint8Array;
+  initiatorEphemeralPrivateKey: Uint8Array;
+  recipientAgreementPublicKeyB64: string;
+  recipientEphemeralPublicKeyB64: string;
+  recipientPayloadCipher: CipherEnvelope;
+  recipientSignatureB64: string;
+}
+
+/**
+ * Initiator step 2: verify the responder's reply and derive the shared secret.
+ */
+export async function completeInitiatorHandshake(
+  params: CompleteInitiatorHandshakeParams,
+): Promise<Uint8Array> {
+  await ready();
+  const context: HandshakeContext = {
+    protocol: "tripper-dh-v3",
+    initiatorSigningPublicKeyB64: params.initiatorSigningPublicKeyB64,
+    recipientSigningPublicKeyB64: params.recipientSigningPublicKeyB64,
+  };
+
+  const initiatorEphemeral = sodium.crypto_scalarmult_base(params.initiatorEphemeralPrivateKey);
+  const recipientEphemeral = fromBase64(params.recipientEphemeralPublicKeyB64);
+
+  const transcript = buildResponderTranscript(
+    context,
+    initiatorEphemeral,
+    recipientEphemeral,
+    params.recipientPayloadCipher,
+  );
+  const valid = sodium.crypto_sign_verify_detached(
+    fromBase64(params.recipientSignatureB64),
+    transcript,
+    fromBase64(params.recipientSigningPublicKeyB64),
+  );
+  if (!valid) {
+    throw new Error("Invalid handshake signature");
+  }
+
+  const recipientAgreement = fromBase64(params.recipientAgreementPublicKeyB64);
+
+  const dh1 = await generateSharedSecret(params.initiatorAgreementPrivateKey, recipientEphemeral);
+  const dh2 = await generateSharedSecret(params.initiatorEphemeralPrivateKey, recipientAgreement);
+  const dh3 = await generateSharedSecret(params.initiatorEphemeralPrivateKey, recipientEphemeral);
+  const sharedSecret = deriveSharedSecretV3([dh1, dh2, dh3], context);
+
+  // Decrypt the greeting to prove both sides derived the same secret.
+  await decryptWithSharedSecret(sharedSecret, params.recipientPayloadCipher);
+
+  return sharedSecret;
+}
+
+// Backwards-compatible aliases for sharing entry keys.
 export const shareEntryKey = encryptWithSharedSecret;
 export const receiveSharedEntryKey = decryptWithSharedSecret;

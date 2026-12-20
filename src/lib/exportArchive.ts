@@ -81,6 +81,23 @@ export async function exportAllEntriesAsZip(
         const entryFolder = zip.folder(`${dateStr}_${titleSlug}_${summary.entry_id.slice(0, 8)}`);
         if (!entryFolder) continue;
 
+        entryFolder.file(
+            "metadata.json",
+            JSON.stringify(
+                {
+                    entry_id: summary.entry_id,
+                    title: entry.title,
+                    occurred_on: entry.occurred_on,
+                    visibility: entry.visibility,
+                    tags: entry.tags ?? summary.tags ?? [],
+                    word_count: entry.word_count ?? summary.word_count ?? 0,
+                },
+                null,
+                2,
+            ),
+            { unixPermissions: "644" },
+        );
+
         // 3. Try to decrypt the entry content
         let entryKey: Uint8Array | null = null;
         const isEncrypted = entry.entry_key_wrapped_by_master != null;

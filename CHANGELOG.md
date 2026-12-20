@@ -4,6 +4,62 @@ All notable changes to the web app are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/) and the project uses semantic
 versioning.
 
+## [Unreleased]
+
+### Changed
+
+- **Removed prekeys.** Friend handshakes now use the interactive `handshake-v3`
+  triple-DH: the initiator sends an ephemeral key, the responder replies with its
+  own ephemeral key, and both derive the shared secret from `DH(IK_A, EK_B)`,
+  `DH(EK_A, IK_B)`, and `DH(EK_A, EK_B)`. Prekey generation, signing, upload,
+  claim, private-key storage, and refill code paths (and their tests) are gone.
+- The initiator can no longer show the six-word safety code before sending a
+  request; it is shown after the responder accepts and the reply is received.
+- `handshake-v1` / `handshake-v2` support was removed. Previously stored shared
+  secrets keep working; pending requests must be re-sent.
+- Pending handshakes are now recoverable across devices. The initiator's
+  ephemeral private key is wrapped with the Master Key before being stored
+  locally and uploaded; outgoing requests are listed from the server and
+  completed with the wrapped key. Legacy local-only rows are wrapped and
+  uploaded on load (or via `PUT` when they need to be migrated). Master-key
+  re-key re-wraps both the server copy and the local cache, and the key is
+  deleted once the handshake finishes.
+- `storeSharedSecret()` now uploads the wrapped shared secret before writing the
+  local cache. A failed upload aborts the accept/completion flow instead of
+  leaving the secret only in the browser; existing local-only secrets are
+  retried on load.
+
+### Security
+
+- The sender now verifies the Ed25519 signature on every claimed prekey before
+  using it. A failed signature aborts the handshake instead of continuing.
+- New handshakes use `handshake-v2`: two distinct prekey slots, a
+  domain-separated KDF (`F` + identity/prekey-id associated data), and an
+  Ed25519 signature over the full transcript (identities, prekey ids, ephemeral
+  key, payload cipher). `handshake-v1` remains for existing handshakes.
+- Removed silent downgrades: claim failures and missing prekey private keys
+  abort the handshake rather than falling back to the weaker single-DH path.
+- The pending-handshake ephemeral private key is now stored as a Master-Key
+  wrapped envelope instead of plaintext in IndexedDB; legacy plaintext rows are
+  still readable and are removed when the handshake completes.
+- The safety-code view no longer uses a public-keys-only fallback; it requires
+  the stored shared secret so its words match the handshake.
+- `sender_identity_version` is taken from the real identity instead of being
+  hard-coded to `1`.
+- `handshake-v2` uses DH1/DH3 with the signed-prekey slot and an optional DH4
+  with a distinct one-time prekey; DH3 is no longer duplicated as DH4.
+- Added local TOFU identity pinning in a dedicated IndexedDB database. The first
+  sighting of a friend's Ed25519/X25519 keys is recorded; later changes block the
+  handshake and show old/new fingerprints until the user confirms the new
+  six-word safety code. Pins are scoped per account and survive logout/401.
+
+### Known limitations
+
+- The per-friend shared secret is long-lived and there is no Double Ratchet yet.
+- Local TOFU detects identity-key changes after first contact, but first contact
+  still requires out-of-band safety-code verification, and there is no key
+  transparency log for cross-device equivocation.
+
 ## [1.0.0] - 2026-11-13
 
 First stable release.

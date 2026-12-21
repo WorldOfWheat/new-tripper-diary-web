@@ -27,7 +27,8 @@ cp .env.example .env.local
 | 變數 | 必填 | 預設 | 說明 |
 | ---- | ---- | ---- | ---- |
 | `NEXT_PUBLIC_API_URL` | 是（或 `API_URL`） | `http://localhost:8000` | 後端 base URL |
-| `API_URL` | 否 | — | 由 `RuntimeConfig` server component 讀取的執行期覆寫；Docker/k8s 首選，因為不會在 build time 內嵌 |
+| `API_URL` | 否 | — | 由 `RuntimeConfig` server component 讀取的執行期覆寫；Docker/k8s 首選，因為不會在 build time 內嵌。建置時也會用來把 API origin 加進 CSP |
+| `S3_PUBLIC_ORIGIN` | 否 | — | S3/MinIO endpoint 的建置時 origin，會加入 CSP `connect-src` |
 | `NEXT_PUBLIC_APP_URL` | 否 | `http://localhost:3000` | Playwright 使用的 app base URL |
 | `NEXT_PUBLIC_GIT_HASH` | 否 | git 短 hash | 顯示在 UI；build time 注入 |
 
@@ -64,15 +65,18 @@ docker compose up -d
 或手動分別執行：
 
 ```bash
-# 後端
+# 後端（SQLite 開發：啟動時自動建表；Alembic 僅供 PostgreSQL）
 cd ../tripper-diary-server
 uv sync
-alembic upgrade head
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 # 前端（本目錄）
 pnpm dev
 ```
+
+若 `DATABASE_URL` 指向 PostgreSQL，請在 uvicorn 前執行 `alembic upgrade head`。
+預設的 SQLite 開發資料庫依賴啟動時的 `create_all`，請勿對它執行 Alembic（見
+server 的 `docs/deployment.md`）。
 
 開啟 http://localhost:3000。後端必須可在 `NEXT_PUBLIC_API_URL`（預設
 `http://localhost:8000`）連線。
@@ -114,7 +118,9 @@ Passkey 另需平台驗證器與 secure context（HTTPS，或開發時的 `local
 
 - 頁面放在 `src/app/<route>/page.tsx`，且多為 `"use client"`，因為密碼學與
   IndexedDB 只能在瀏覽器執行。
-- 後端存取一律透過 `src/lib/api.ts`；不要在元件中直接呼叫 `fetch`。
+- 後端存取透過 `src/lib/api.ts`；唯一的直接 `fetch` 探測是 `AuthProvider` 的
+  cookie-session 檢查（`/me` 與 `/me/master-key/challenge`）。不要在新增元件中直接
+  呼叫 `fetch`。
 - 密碼學程式碼放在 `src/lib/crypto/`，必須保持瀏覽器安全（不可用 Node API）。
   任何 sodium 操作前先 `await ready()`。
 - 使用者可見字串一律走 `src/lib/i18n.ts`（`t()` / `useTranslation()`）；`en` 與

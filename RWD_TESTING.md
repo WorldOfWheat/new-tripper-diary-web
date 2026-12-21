@@ -211,7 +211,7 @@ command: 'cd ../tripper-diary-server && ENV=TEST uv run uvicorn ...'
 - 但 `responsive.spec.ts` 會用 `page.route('**/api/v1/**')` **攔截所有 API
   呼叫**，不依賴真實後端，因此測試本身仍可執行
 
-若要在 CI 完整跑 `api` / `friends-integration` project（這兩個**需要**真實
+若要在 CI 完整跑 `api` project（執行 `e2e/api-integration.spec.ts`，**需要**真實
 後端），必須在 workflow 加入 backend checkout 與 uv 安裝。`responsive.spec.ts`
 則不需要後端。
 

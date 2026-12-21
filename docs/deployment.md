@@ -37,6 +37,10 @@ Resolution order for API calls:
 `NEXT_PUBLIC_GIT_HASH` or the build's git checkout. Both are displayed in the
 footer and are useful for confirming which release is live.
 
+The CSP `connect-src` is evaluated during `next build`, so pass `API_URL` and
+`S3_PUBLIC_ORIGIN` as build args (the provided `Dockerfile` and Compose stack
+accept both).
+
 ## S3 bucket CORS
 
 Encrypted objects are uploaded and downloaded directly from S3/MinIO with

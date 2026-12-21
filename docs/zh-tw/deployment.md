@@ -33,6 +33,9 @@ API URL 解析順序：
 `APP_VERSION` 來自 `package.json`；`GIT_HASH` 來自 `NEXT_PUBLIC_GIT_HASH`
 或 build 時的 git checkout。兩者都顯示在 footer，可用來確認線上版本。
 
+CSP `connect-src` 會在 `next build` 時計算，因此請把 `API_URL` 與
+`S3_PUBLIC_ORIGIN` 作為 build args 傳入（`Dockerfile` 與 Compose stack 都已支援）。
+
 ## S3 bucket CORS
 
 加密物件會用 presigned URL 直接上傳/下載。Bucket 必須允許前端 origin 的

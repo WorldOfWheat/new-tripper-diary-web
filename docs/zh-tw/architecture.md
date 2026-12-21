@@ -9,7 +9,8 @@
 
 前端是 **Next.js App Router** 應用程式（React 19、TypeScript、Tailwind CSS v4）。
 實務上是偏向用戶端的 SPA：幾乎每個頁面都是 client component，因為所有密碼學運算
-都在瀏覽器執行。後端只能透過 `src/lib/api.ts` 存取。
+都在瀏覽器執行。多數後端呼叫走 `src/lib/api.ts`；`AuthProvider` 另外直接以
+`fetch` 探測 cookie session（`/me` 與 `/me/master-key/challenge`）。
 
 伺服器沒有任何明文日記資料。瀏覽器負責：
 
@@ -39,11 +40,13 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 | `src/components/providers/` | Theme、Auth、RuntimeConfig、Providers 外殼 |
 | `src/components/layout/` | Navbar、Footer |
 | `src/components/ui/` | Button、Modal、DatePicker、迷幻視覺元件 |
-| `src/components/diary/` | 批次匯入 modal |
+| `src/components/diary/` | 標籤輸入與批次匯入 modal |
 | `src/components/friends/` | 安全碼驗證 modal |
-| `src/lib/api.ts` | 對所有後端端點的型別化 API client |
+| `src/lib/api.ts` | 對後端端點的型別化 API client |
 | `src/lib/crypto/` | 所有 E2EE 原語與流程 |
 | `src/lib/storage.ts` | 以 IndexedDB 為底的 `secureStorage` 包裝 |
+| `src/lib/searchIndex.ts` | 增量式的瀏覽器端搜尋索引（IndexedDB） |
+| `src/lib/searchText.ts` | 本機搜尋計分與摘要 |
 | `src/lib/i18n.ts` | `en` / `zh-TW` 翻譯與 `useTranslation()` |
 | `src/lib/exportArchive.ts` | 將解密後的日記匯出為 ZIP |
 | `src/lib/formatDate.ts` | 日期工具 |
@@ -54,7 +57,7 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 | 路由 | 用途 |
 | ---- | ---- |
 | `/` | 首頁 / 進入點 |
-| `/auth/login` | OAuth（Google、GitHub、Keycloak）與 passkey 登入 |
+| `/auth/login` | OAuth（Google、GitHub、OIDC/Keycloak）與 passkey 登入 |
 | `/auth/master-key` | Master Key 設定與驗證 |
 | `/diary` | 日記索引 |
 | `/diary/new` | 建立日記 |
@@ -85,6 +88,9 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 | { stage: "authenticated"; jwt; masterKey: Uint8Array | null; userId; displayName }
 ```
 
+`jwt` 欄位只是代表已認證 session 的 `"cookie"` 佔位符；真正的 access/refresh token
+存在 httpOnly cookie，JavaScript 無法讀取。
+
 職責：
 
 - 啟動 OAuth / passkey 登入並處理 OAuth callback。
@@ -96,8 +102,10 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
   entry key 與朋友共享密鑰。已經沒有 prekey 需要重新包裝。
 
 JWT 與 refresh token 存在 **httpOnly cookie**；應用程式不會把它們放進 JS 可讀的
-儲存空間。`secureStorage` 只存使用者摘要、Master Key（含到期時間）與包裝共享密鑰
-快取。
+儲存空間。`secureStorage` 存使用者摘要、以 hex 表示的 Master Key（含到期時間）、
+本機朋友共享密鑰快取、pending handshake 狀態，以及舊版沒有 master key 時建立的
+fallback key。伺服器上的朋友密鑰副本是以 Master Key 包裝的；本機 IndexedDB 資料
+在裝置上為明文，屬於用戶端威脅面。本機搜尋索引會在登出與 401 時清除。
 
 ## 執行期設定
 
@@ -116,8 +124,9 @@ JWT 與 refresh token 存在 **httpOnly cookie**；應用程式不會把它們�
 3. `process.env.NEXT_PUBLIC_API_URL`
 4. `''`
 
-Docker Compose 設定 `NEXT_PUBLIC_API_URL`，server component 在執行期也會讀取它作為
-後備，因此可運作。
+Docker Compose 會把 `API_URL` 同時作為 build arg（讓 CSP 能包含 API origin）與
+執行期環境變數傳入；`RuntimeConfig` 優先讀取 `API_URL`，再退回
+`NEXT_PUBLIC_API_URL`。
 
 ## API client
 

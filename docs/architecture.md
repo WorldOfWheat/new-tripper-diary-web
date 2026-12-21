@@ -10,8 +10,9 @@
 
 The frontend is a **Next.js App Router** application (React 19, TypeScript,
 Tailwind CSS v4). It is a client-heavy SPA in practice: nearly every page is a
-client component because all crypto runs in the browser. The backend is only
-reached through `src/lib/api.ts`.
+client component because all crypto runs in the browser. Most backend calls go
+through `src/lib/api.ts`; `AuthProvider` makes a few direct `fetch` probes for
+the cookie session (`/me` and `/me/master-key/challenge`).
 
 There is no plaintext diary data on the server. The browser:
 
@@ -42,11 +43,13 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 | `src/components/providers/` | Theme, Auth, RuntimeConfig, Providers shell |
 | `src/components/layout/` | Navbar, Footer |
 | `src/components/ui/` | Button, Modal, DatePicker, psychedelic visuals |
-| `src/components/diary/` | Bulk import modal |
+| `src/components/diary/` | Tag input and bulk import modal |
 | `src/components/friends/` | Safety-code verification modal |
-| `src/lib/api.ts` | Typed API client for every backend endpoint |
+| `src/lib/api.ts` | Typed API client for backend endpoints |
 | `src/lib/crypto/` | All E2EE primitives and flows |
 | `src/lib/storage.ts` | IndexedDB-backed `secureStorage` wrapper |
+| `src/lib/searchIndex.ts` | Incremental browser-side search index (IndexedDB) |
+| `src/lib/searchText.ts` | Local search scoring and snippets |
 | `src/lib/i18n.ts` | `en` / `zh-TW` translations and `useTranslation()` |
 | `src/lib/exportArchive.ts` | ZIP export of decrypted entries |
 | `src/lib/formatDate.ts` | Date helpers |
@@ -57,7 +60,7 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 | Route | Purpose |
 | ----- | ------- |
 | `/` | Landing / entry point |
-| `/auth/login` | OAuth (Google, GitHub, Keycloak) and passkey login |
+| `/auth/login` | OAuth (Google, GitHub, OIDC/Keycloak) and passkey login |
 | `/auth/master-key` | Master-key setup and verification |
 | `/diary` | Diary index |
 | `/diary/new` | Create entry |
@@ -89,6 +92,10 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 | { stage: "authenticated"; jwt; masterKey: Uint8Array | null; userId; displayName }
 ```
 
+The `jwt` field is only a `"cookie"` placeholder marking an authenticated
+session; the real access/refresh tokens live in httpOnly cookies and are never
+readable by JavaScript.
+
 Responsibilities:
 
 - Start OAuth / passkey login and handle the OAuth callback.
@@ -102,8 +109,12 @@ Responsibilities:
   re-wrap.
 
 The JWT and refresh token live in **httpOnly cookies**; the app never stores
-them in JS-readable storage. `secureStorage` holds only the user summary, the
-Master Key (with expiry), and wrapped shared secrets cache.
+them in JS-readable storage. `secureStorage` holds the user summary, the Master
+Key as hex with its expiry, the local friend shared-secret cache, pending
+handshake state, and the legacy fallback key used by entries created before a
+master key existed. The server copy of friend secrets is Master-Key-wrapped;
+local IndexedDB data is plaintext on the device and is part of the client threat
+surface. The local search index is cleared on logout and on 401.
 
 ## Runtime configuration
 
@@ -123,8 +134,9 @@ injects:
 3. `process.env.NEXT_PUBLIC_API_URL`
 4. `''`
 
-Docker Compose sets `NEXT_PUBLIC_API_URL`, which works because it is also read
-at runtime by the server component as a fallback.
+Docker Compose passes `API_URL` as both a build arg (so the CSP can include the
+API origin) and a runtime environment variable. `RuntimeConfig` reads `API_URL`
+first and falls back to `NEXT_PUBLIC_API_URL`.
 
 ## API client
 

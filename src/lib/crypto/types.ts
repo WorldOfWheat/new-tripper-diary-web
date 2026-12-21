@@ -3,6 +3,7 @@ export interface CipherEnvelope {
   alg: string;
   nonce_b64: string;
   aad_b64?: string;
+  /** 1 = legacy (no AAD), 2 = AAD-bound */
   version: number;
 }
 

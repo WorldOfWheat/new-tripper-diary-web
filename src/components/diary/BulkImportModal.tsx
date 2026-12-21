@@ -18,6 +18,7 @@ interface BulkImportModalProps {
     open: boolean;
     onClose: () => void;
     masterKey: Uint8Array | null;
+    userId: string | null;
 }
 
 /**
@@ -53,7 +54,7 @@ function parseDateFromFilename(filename: string): { date: string; title: string 
     return null;
 }
 
-export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalProps) {
+export function BulkImportModal({ open, onClose, masterKey, userId }: BulkImportModalProps) {
     const { t } = useTranslation();
     const fileInputRef = useRef<HTMLInputElement>(null);
     const [files, setFiles] = useState<File[]>([]);
@@ -108,32 +109,47 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
             }
 
             if (masterKey) {
+                if (!userId) throw new Error("Not authenticated");
                 const sodium = (await import("libsodium-wrappers-sumo")).default;
                 await sodium.ready;
                 const { wrapEntryKey, encryptEntryPayload } = await import("@/lib/crypto/entries");
+                const { entryKeyAad, entryManifestAad, entryPayloadAad } = await import("@/lib/crypto/aad");
 
-                const entryKey = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
-                const entryKeyWrapped = await wrapEntryKey(masterKey, entryKey);
-                const textCipher = await encryptEntryPayload(entryKey, new TextEncoder().encode(content));
-
+                const textBytes = new TextEncoder().encode(content);
                 const presignRes = await api.presignUpload({
                     purpose: "entry_payload",
                     items: [{
                         kind: "text_json",
                         content_type: "application/json",
-                        byte_size: textCipher.ciphertext_b64.length,
-                        checksum_sha256_b64: await computeSha256Base64(new TextEncoder().encode(textCipher.ciphertext_b64)),
+                        byte_size: textBytes.byteLength,
+                        checksum_sha256_b64: await computeSha256Base64(textBytes),
                     }],
                 });
 
                 if (presignRes.objects.length === 0) throw new Error("Failed to get presigned upload URL");
 
                 const uploadObj = presignRes.objects[0];
+                const imageObjectIds: string[] = [];
+                const entryKey = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_KEYBYTES);
+                const entryKeyWrapped = await wrapEntryKey(
+                    masterKey,
+                    entryKey,
+                    entryKeyAad(userId, uploadObj.object_id, imageObjectIds),
+                );
+                const textCipher = await encryptEntryPayload(
+                    entryKey,
+                    textBytes,
+                    entryPayloadAad(userId, uploadObj.object_id, "text_json"),
+                );
                 await api.uploadToS3(uploadObj.upload_url, uploadObj.headers, new TextEncoder().encode(JSON.stringify(textCipher)));
                 await api.commitObjects(presignRes.upload_batch_id, [uploadObj.object_id]);
 
-                const manifest = { text_object_id: uploadObj.object_id, image_object_ids: [] as string[] };
-                const manifestCipher = await encryptEntryPayload(entryKey, new TextEncoder().encode(JSON.stringify(manifest)));
+                const manifest = { text_object_id: uploadObj.object_id, image_object_ids: imageObjectIds };
+                const manifestCipher = await encryptEntryPayload(
+                    entryKey,
+                    new TextEncoder().encode(JSON.stringify(manifest)),
+                    entryManifestAad(userId, uploadObj.object_id, imageObjectIds),
+                );
 
                 await api.createEntry({
                     title: parsed.title, starred: false, occurred_on: parsed.date, visibility: "private",
@@ -171,7 +187,7 @@ export function BulkImportModal({ open, onClose, masterKey }: BulkImportModalPro
         } catch (err) {
             return { fileName: file.name, status: "error", title: file.name, message: err instanceof Error ? err.message : "Unknown error" };
         }
-    }, [masterKey, importTags]);
+    }, [masterKey, userId, importTags]);
 
     const startImport = useCallback(async () => {
         if (files.length === 0) return;

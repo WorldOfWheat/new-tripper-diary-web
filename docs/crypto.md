@@ -42,6 +42,30 @@ The Master Key stays in memory for the session and is cached as hex in IndexedDB
 for 30 minutes (`MASTER_KEY_EXPIRY_MS`). JWT/refresh tokens are **not** exposed
 to JS — they are httpOnly cookies.
 
+## AAD binding
+
+New envelopes use `version: 2` and carry `aad_b64`; legacy `version: 1`
+envelopes remain decryptable without AAD. AAD is built by `src/lib/crypto/aad.ts`
+as `"tripper-aad-v1" || lengthPrefixed(purpose) || lengthPrefixed(field)...`
+with only immutable public identifiers (never titles, tags, or other mutable
+metadata).
+
+| Purpose | Bound fields | Prevents |
+| ---- | ---- | ---- |
+| `entry-key` | owner, text object id, ordered image object ids | Moving a wrapped entry key between entries/object sets |
+| `entry-manifest` | owner, text object id, ordered image object ids | Manifest pointing at a different object set |
+| `entry-payload` | owner, object id, kind (`text_json` / `image`) | Swapping text/image ciphertexts or reordering images |
+| `identity-bundle` | owner, identity version, both public keys | Mixing identity bundle versions or public keys |
+| `friend-secret` | owner, friend user id | Moving a wrapped shared secret to another friend |
+| `pending-handshake-key` | owner, friend request id, recipient | Moving a pending ephemeral key between requests |
+| `share-entry-key` | sender, recipient, entry id | Copying a share key to another entry or recipient |
+| `handshake-v3-greeting` | handshake context, both ephemeral keys | Context binding for the greeting (already signed in the transcript) |
+
+Decryption always reconstructs the **expected** AAD from trusted context and
+passes that to libsodium — it never trusts `envelope.aad_b64` as the source of
+truth. An AAD failure on a v2 identity envelope throws instead of silently
+falling back to legacy key derivation.
+
 ## Master Key setup and verification
 
 `setupMasterKey(password)`:
@@ -57,9 +81,10 @@ signs it with the seed-derived Ed25519 key (`signChallenge`) and the server
 verifies with the stored verifier. The Master Key never leaves the device.
 
 Changing the master password triggers a **re-key**: the client re-wraps the
-identity private-key bundle, every entry key, and every friend shared secret
-with the new Master Key, and uploads them in one `/me/re-key` request. The
-server swaps all wrapped blobs atomically. No prekey private keys are involved.
+identity private-key bundle, every entry key, every friend shared secret, and
+any pending-handshake keys with the new Master Key, preserving their contextual
+AAD, and uploads them in one `/me/re-key` request. The server swaps all wrapped
+blobs atomically. No prekey private keys are involved.
 
 ## Crypto identity
 
@@ -68,7 +93,7 @@ server swaps all wrapped blobs atomically. No prekey private keys are involved.
 - an **Ed25519** signing key pair (authentication), and
 - an **X25519** agreement key pair (DH).
 
-`wrapIdentityPrivateKeys(masterKey, identity)` serializes:
+`wrapIdentityPrivateKeys(masterKey, identity, aad)` serializes:
 
 ```json
 {
@@ -171,16 +196,17 @@ cleared or on another device.
 
 ### Pending handshake recovery
 
-The initiator's ephemeral private key (`EK_A`) is wrapped with the Master Key
-before it is stored locally, and the same wrapped envelope is uploaded with
-`POST /friends/requests`. A `pending_handshake_keys` row keeps it for 30 days so
-a new device can call `GET /friends/requests/outgoing`, fetch the wrapped key,
-unwrap it with the Master Key, and finish the handshake. Handshakes started
-before this feature existed upload their wrapped key later with
-`PUT /friends/requests/{id}/ephemeral-key`; the plaintext local row is removed
-after a successful upload. The key is deleted when the handshake completes, the
-request is rejected, the friendship is removed, or the TTL expires. The server
-never receives the plaintext `EK_A`.
+The initiator creates the friend request first, then wraps its ephemeral
+private key (`EK_A`) with the Master Key using AAD bound to the request id and
+recipient, and uploads the envelope with
+`PUT /friends/requests/{id}/ephemeral-key`. The same wrapped envelope is stored
+locally. A `pending_handshake_keys` row keeps it for 30 days so a new device can
+call `GET /friends/requests/outgoing`, fetch the wrapped key, unwrap it with the
+Master Key, and finish the handshake. Legacy rows from before this feature are
+re-wrapped with the same request-bound AAD and uploaded on the next load; the
+plaintext local row is removed after a successful upload. The key is deleted
+when the handshake completes, the request is rejected, the friendship is
+removed, or the TTL expires. The server never receives the plaintext `EK_A`.
 
 The derived shared secret follows the same rule: `storeSharedSecret()` uploads
 the Master-Key-wrapped copy **before** writing the local cache. If the upload
@@ -247,14 +273,18 @@ Limitations of local TOFU:
 ## Diary encryption
 
 - `generateEntryKey()` — 32 random bytes.
-- `wrapEntryKey(masterKey, entryKey)` / `unwrapEntryKey(...)` — an
-  XChaCha20-Poly1305 envelope wrapped by the Master Key.
-- Payloads (text and images) are encrypted with the entry key. A wrapped
-  **payload manifest** binds object ids to the entry key; the entry row also
-  stores text/image object ids in plaintext so the server can authorize and
-  presign downloads. Object *contents* remain ciphertext.
-- Every envelope carries `alg`, `nonce_b64`, optional `aad_b64`, and `version`;
-  decryption rejects unsupported algorithms and failed authentication.
+- `wrapEntryKey(masterKey, entryKey, aad)` / `unwrapEntryKey(...)` — an
+  XChaCha20-Poly1305 envelope wrapped by the Master Key with AAD bound to the
+  owner and ordered object ids.
+- Payloads (text and images) are encrypted with the entry key and AAD bound to
+  `(owner, object_id, kind)`. A wrapped **payload manifest** binds object ids to
+  the entry key; the entry row also stores text/image object ids in plaintext so
+  the server can authorize and presign downloads. Object *contents* remain
+  ciphertext.
+- Every envelope carries `alg`, `nonce_b64`, `aad_b64`, and `version`; new
+  envelopes use `version: 2` (AAD-bound) while legacy `version: 1` envelopes are
+  decrypted without AAD. Decryption rejects unsupported algorithms and failed
+  authentication.
 
 ## Tags and local full-text search
 
@@ -275,11 +305,12 @@ Limitations of local TOFU:
 
 ## Sharing entries with friends
 
-`encryptEntryKeyForFriend(sharedSecret, entryKey)` wraps an entry key with the
-friend's shared secret; the result is posted to `/shares` and stored as a
-`Share`. The recipient fetches it via `/entries/share-key/{id}` and unwraps it
-with the same shared secret, then downloads and decrypts objects via
-`/objects/presign-download`.
+`encryptEntryKeyForFriend(fromUserId, toUserId, entryId, entryKey, masterKey?)`
+loads the friend's shared secret and wraps the entry key with it using
+`share-entry-key` AAD bound to sender, recipient, and entry id; the result is
+posted to `/shares` and stored as a `Share`. The recipient fetches it via
+`/entries/share-key/{id}` and unwraps it with the same shared secret and expected
+AAD, then downloads and decrypts objects via `/objects/presign-download`.
 
 Limitation: if a `friends`-visibility entry has **no** `Share` record, the server
 only has the owner's Master-Key-wrapped copy and cannot re-wrap it for the

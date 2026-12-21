@@ -319,6 +319,7 @@ export default function DiaryListPage() {
             const blob = await exportAllEntriesAsZip(
                 mk as Uint8Array | null,
                 (progress) => setExportProgress({ ...progress }),
+                userId,
             );
             const now = new Date();
             const dateStr = now.toISOString().slice(0, 10);
@@ -331,7 +332,7 @@ export default function DiaryListPage() {
         } finally {
             setExporting(false);
         }
-    }, [state, t]);
+    }, [state, t, userId]);
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
@@ -664,7 +665,8 @@ export default function DiaryListPage() {
             <BulkImportModal
                 open={importOpen}
                 onClose={() => { setImportOpen(false); loadEntries(null); void loadTags(); }}
-                masterKey={state.stage === "authenticated" ? state.masterKey : null}
+                masterKey={masterKey}
+                userId={userId}
             />
         </div>
     );

@@ -9,6 +9,7 @@
 import { api, type ApiEntryDetail, type ApiEntrySummary } from "./api";
 import type { CipherEnvelope } from "./crypto/types";
 import { decryptEntryPayload, unwrapEntryKey } from "./crypto/entries";
+import { entryKeyAad, entryManifestAad, entryPayloadAad } from "./crypto/aad";
 import { secureStorage } from "./storage";
 import { sameTags } from "./tags";
 import { searchEntries, type SearchHit } from "./searchText";
@@ -160,12 +161,13 @@ async function loadFallbackKey(): Promise<Uint8Array | null> {
 async function resolveEntryKey(
   detail: ApiEntryDetail,
   masterKey: Uint8Array,
+  entryAad: Uint8Array,
 ): Promise<Uint8Array | null> {
   if (!detail.entry_key_wrapped_by_master) return null;
   const envelope = detail.entry_key_wrapped_by_master as CipherEnvelope;
 
   try {
-    return await unwrapEntryKey(masterKey, envelope);
+    return await unwrapEntryKey(masterKey, envelope, entryAad);
   } catch {
     // Entries created before a master key existed use the fallback key.
   }
@@ -173,7 +175,7 @@ async function resolveEntryKey(
   const fallbackKey = await loadFallbackKey();
   if (fallbackKey) {
     try {
-      return await unwrapEntryKey(fallbackKey, envelope);
+      return await unwrapEntryKey(fallbackKey, envelope, entryAad);
     } catch {
       // Fall through to unreadable.
     }
@@ -212,11 +214,25 @@ async function fetchObjectJson(objectId: string): Promise<unknown | null> {
 export async function decryptEntryContent(
   detail: ApiEntryDetail,
   masterKey: Uint8Array,
+  ownerUserId?: string,
 ): Promise<string> {
   const fallbackObjectId = detail.payload_objects?.text_object_id;
 
   if (detail.entry_key_wrapped_by_master && detail.payload_manifest_cipher) {
-    const entryKey = await resolveEntryKey(detail, masterKey);
+    const ownerId = detail.owner?.user_id || detail.user_id || ownerUserId;
+    if (!ownerId) return "";
+    const objects = detail.payload_objects;
+    const entryAad = entryKeyAad(
+      ownerId,
+      objects.text_object_id,
+      objects.image_object_ids,
+    );
+    const manifestAad = entryManifestAad(
+      ownerId,
+      objects.text_object_id,
+      objects.image_object_ids,
+    );
+    const entryKey = await resolveEntryKey(detail, masterKey, entryAad);
     if (!entryKey) return "";
 
     let manifestObjectId = fallbackObjectId;
@@ -224,6 +240,7 @@ export async function decryptEntryContent(
       const manifestBytes = await decryptEntryPayload(
         entryKey,
         detail.payload_manifest_cipher as CipherEnvelope,
+        manifestAad,
       );
       const manifest = JSON.parse(
         new TextDecoder().decode(manifestBytes),
@@ -247,7 +264,11 @@ export async function decryptEntryContent(
     }
 
     if (isCipherEnvelope(textJson)) {
-      const plaintext = await decryptEntryPayload(entryKey, textJson);
+      const plaintext = await decryptEntryPayload(
+        entryKey,
+        textJson,
+        entryPayloadAad(ownerId, manifestObjectId, "text_json"),
+      );
       return new TextDecoder().decode(plaintext).trim();
     }
 
@@ -340,7 +361,7 @@ async function runSync(
 
         try {
           const detail = await api.getEntry(summary.entry_id);
-          const content = await decryptEntryContent(detail, masterKey);
+          const content = await decryptEntryContent(detail, masterKey, userId);
           if (epoch !== indexEpoch) return;
           await putEntry(db, {
             entryId: summary.entry_id,

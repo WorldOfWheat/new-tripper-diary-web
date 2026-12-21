@@ -11,6 +11,7 @@ import { api, ApiEntryDetail } from "@/lib/api";
 import type { CipherEnvelope } from "@/lib/crypto/types";
 import { formatDate } from "@/lib/formatDate";
 import { unwrapEntryKey, decryptEntryPayload } from "@/lib/crypto/entries";
+import { entryKeyAad, entryManifestAad, entryPayloadAad } from "@/lib/crypto/aad";
 
 export default function DiaryViewPage() {
     const { t } = useTranslation();
@@ -73,8 +74,22 @@ export default function DiaryViewPage() {
 
                 // Determine if this is our own entry or a friend's entry
                 const ownerId = data.owner?.user_id || data.user_id;
+                if (!ownerId) {
+                    throw new Error("Entry has no owner information");
+                }
                 const isOwnEntry = ownerId === state.userId;
                 setIsOwnEntry(isOwnEntry);
+                const payloadObjects = data.payload_objects;
+                const entryAad = entryKeyAad(
+                    ownerId,
+                    payloadObjects.text_object_id,
+                    payloadObjects.image_object_ids,
+                );
+                const manifestAad = entryManifestAad(
+                    ownerId,
+                    payloadObjects.text_object_id,
+                    payloadObjects.image_object_ids,
+                );
 
                 if (isEncrypted && hasManifest && state.masterKey) {
                     setDecrypting(true);
@@ -84,11 +99,11 @@ export default function DiaryViewPage() {
                         // 1. For own entries: unwrap with our master key
                         if (isOwnEntry) {
                             try {
-                                entryKey = await unwrapEntryKey(state.masterKey, data.entry_key_wrapped_by_master as CipherEnvelope);
+                                entryKey = await unwrapEntryKey(state.masterKey, data.entry_key_wrapped_by_master as CipherEnvelope, entryAad);
                             } catch {
                                 const fallbackKey = await loadFallbackKey();
                                 if (fallbackKey) {
-                                    entryKey = await unwrapEntryKey(fallbackKey, data.entry_key_wrapped_by_master as CipherEnvelope).catch(() => null);
+                                    entryKey = await unwrapEntryKey(fallbackKey, data.entry_key_wrapped_by_master as CipherEnvelope, entryAad).catch(() => null);
                                 }
                             }
                         }
@@ -100,8 +115,10 @@ export default function DiaryViewPage() {
                                 const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
                                 entryKey = await decryptEntryKeyFromFriend(
                                     ownerId,
+                                    state.userId,
+                                    id,
                                     shareKeyRes.entry_key_wrapped_for_recipient as CipherEnvelope,
-                                    state.stage === "authenticated" ? state.masterKey : undefined,
+                                    state.masterKey,
                                 );
                             }
                         }
@@ -112,7 +129,11 @@ export default function DiaryViewPage() {
                             return;
                         }
 
-                        const manifestDecrypted = await decryptEntryPayload(entryKey, data.payload_manifest_cipher as CipherEnvelope);
+                        const manifestDecrypted = await decryptEntryPayload(
+                            entryKey,
+                            data.payload_manifest_cipher as CipherEnvelope,
+                            manifestAad,
+                        );
                         const manifest = JSON.parse(new TextDecoder().decode(manifestDecrypted));
                         const textObjectId: string = manifest.text_object_id;
 
@@ -121,7 +142,11 @@ export default function DiaryViewPage() {
                             const textResp = await fetch(downloadRes.downloads[0].download_url);
                             if (textResp.ok) {
                                 const textCipherEnvelope: CipherEnvelope = await textResp.json();
-                                const textDecrypted = await decryptEntryPayload(entryKey, textCipherEnvelope);
+                                const textDecrypted = await decryptEntryPayload(
+                                    entryKey,
+                                    textCipherEnvelope,
+                                    entryPayloadAad(ownerId, textObjectId, "text_json"),
+                                );
                                 setDecryptedContent(new TextDecoder().decode(textDecrypted));
                             }
                         }
@@ -134,7 +159,11 @@ export default function DiaryViewPage() {
                                     const imgResp = await fetch(download.download_url);
                                     if (imgResp.ok) {
                                         const imgCipherEnvelope: CipherEnvelope = await imgResp.json();
-                                        const imgDecrypted = await decryptEntryPayload(entryKey, imgCipherEnvelope);
+                                        const imgDecrypted = await decryptEntryPayload(
+                                            entryKey,
+                                            imgCipherEnvelope,
+                                            entryPayloadAad(ownerId, download.object_id, "image"),
+                                        );
                                         const blob = new Blob([imgDecrypted as unknown as ArrayBuffer], { type: "image/png" });
                                         urls.push(URL.createObjectURL(blob));
                                     }

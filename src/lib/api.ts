@@ -611,6 +611,7 @@ export interface WrappedSecret {
   ciphertext_b64: string;
   alg: string;
   nonce_b64: string;
+  aad_b64?: string;
   version: number;
 }
 
@@ -811,6 +812,7 @@ export const api = {
       ciphertext_b64: string;
       alg: string;
       nonce_b64: string;
+      aad_b64?: string | null;
       version: number;
     }[];
     pending_handshake_keys?: {

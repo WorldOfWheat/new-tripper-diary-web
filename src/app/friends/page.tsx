@@ -73,6 +73,7 @@ function FriendsContent() {
     const completePendingHandshakes = useCallback(async () => {
         if (state.stage !== "authenticated" || !state.masterKey) return;
         const masterKey = state.masterKey;
+        const ownerId = state.userId;
 
         const {
             listPendingHandshakes,
@@ -85,13 +86,14 @@ function FriendsContent() {
             syncSharedSecretsToServer,
         } = await import("@/lib/crypto/friends");
         const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+        const { identityBundleAad } = await import("@/lib/crypto/aad");
         const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
         const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
 
         // Shared secrets created before upload retries existed must not remain
         // local-only. Upload any missing wrapped copies before continuing.
         try {
-            const synced = await syncSharedSecretsToServer(masterKey);
+            const synced = await syncSharedSecretsToServer(masterKey, ownerId);
             if (synced.failed > 0) {
                 console.warn(
                     `${synced.failed} shared secret(s) could not be uploaded`,
@@ -118,6 +120,12 @@ function FriendsContent() {
         const identity = await resolveIdentityFromWrapped(
             masterKey,
             myIdentity.private_keys_wrapped_by_master,
+            identityBundleAad(
+                ownerId,
+                myIdentity.identity_version,
+                myIdentity.signing_public_key_b64,
+                myIdentity.key_agreement_public_key_b64,
+            ),
         );
         const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
         const outgoingById = new Map(
@@ -137,6 +145,9 @@ function FriendsContent() {
                         const wrapped = await wrapPendingHandshakeKey(
                             masterKey,
                             fromBase64(pending.ephemeralPrivateKeyB64),
+                            ownerId,
+                            pending.friendRequestId,
+                            pending.recipientUserId,
                         );
                         await api.putPendingEphemeralKey(
                             pending.friendRequestId,
@@ -259,6 +270,7 @@ function FriendsContent() {
                     ephemeralPrivateKey = await resolvePendingHandshakeKey(
                         masterKey,
                         pending,
+                        ownerId,
                     );
                 } catch {
                     // The local wrapped key may use a previous Master Key.
@@ -290,6 +302,7 @@ function FriendsContent() {
                 const uploaded = await storeSharedSecret(
                     pending.recipientUserId,
                     sharedSecret,
+                    ownerId,
                     masterKey,
                 );
                 if (!uploaded) {
@@ -452,7 +465,12 @@ function FriendsContent() {
             const { acceptResponderHandshake, storeSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { identityBundleAad } = await import("@/lib/crypto/aad");
             const { toBase64 } = await import("@/lib/crypto/utils");
+
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
+            }
 
             // The initiator's initial message is the incoming v3 message with no
             // payload: the secret cannot exist until we reply.
@@ -469,15 +487,17 @@ function FriendsContent() {
             const identity = await resolveIdentityFromWrapped(
                 masterKey,
                 myIdentity.private_keys_wrapped_by_master,
+                identityBundleAad(
+                    ownerUserId,
+                    myIdentity.identity_version,
+                    myIdentity.signing_public_key_b64,
+                    myIdentity.key_agreement_public_key_b64,
+                ),
             );
             const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
             // Get the initiator's identity public keys from the server.
             const senderIdentity = await api.getUserIdentity(fromUserId);
-
-            if (!ownerUserId) {
-                throw new Error("Not authenticated");
-            }
 
             const result = await acceptResponderHandshake({
                 initiatorSigningPublicKeyB64: senderIdentity.signing_public_key_b64,
@@ -522,6 +542,7 @@ function FriendsContent() {
             const uploaded = await storeSharedSecret(
                 fromUserId,
                 result.sharedSecret,
+                ownerUserId,
                 masterKey,
             );
             if (!uploaded) {
@@ -574,6 +595,7 @@ function FriendsContent() {
                 wrapPendingHandshakeKey,
             } = await import("@/lib/crypto/friends");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { identityBundleAad } = await import("@/lib/crypto/aad");
             const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
@@ -618,6 +640,12 @@ function FriendsContent() {
             const identity = await resolveIdentityFromWrapped(
                 masterKey,
                 myIdentity.private_keys_wrapped_by_master,
+                identityBundleAad(
+                    ownerUserId,
+                    myIdentity.identity_version,
+                    myIdentity.signing_public_key_b64,
+                    myIdentity.key_agreement_public_key_b64,
+                ),
             );
             const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
@@ -633,11 +661,6 @@ function FriendsContent() {
                 recipientIdentity.display_name ||
                 recipientIdentity.signing_public_key_b64.slice(0, 8);
 
-            const wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
-                masterKey,
-                fromBase64(started.ephemeralPrivateKeyB64),
-            );
-
             const res = await api.sendRequest({
                 to_user_id: userId,
                 handshake_message: {
@@ -646,8 +669,29 @@ function FriendsContent() {
                     sender_ephemeral_public_key_b64: started.ephemeralPublicKeyB64,
                     signature_b64: started.signatureB64,
                 },
-                wrapped_ephemeral_private_key: wrappedEphemeralPrivateKey,
             });
+
+            // The request id is part of the AAD, so wrap after the server creates
+            // the request. If the upload fails, completePendingHandshakes retries it.
+            const wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
+                masterKey,
+                fromBase64(started.ephemeralPrivateKeyB64),
+                ownerUserId,
+                res.friend_request_id,
+                userId,
+            );
+            try {
+                await api.putPendingEphemeralKey(
+                    res.friend_request_id,
+                    wrappedEphemeralPrivateKey,
+                );
+            } catch (err) {
+                console.warn(
+                    "Failed to upload wrapped pending handshake",
+                    res.friend_request_id,
+                    err,
+                );
+            }
 
             // Keep the wrapped ephemeral private key until the responder replies.
             // The plaintext key never touches IndexedDB; a copy also lives on the
@@ -681,10 +725,15 @@ function FriendsContent() {
             const { loadSharedSecret } = await import("@/lib/crypto/friends");
             const { computeVerificationWords } = await import("@/lib/crypto/verifyFriend");
             const { resolveIdentityFromWrapped } = await import("@/lib/crypto/identity");
+            const { identityBundleAad } = await import("@/lib/crypto/aad");
             const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
                 throw new Error("Master key required");
+            }
+
+            if (!ownerUserId) {
+                throw new Error("Not authenticated");
             }
 
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
@@ -692,15 +741,17 @@ function FriendsContent() {
             const identity = await resolveIdentityFromWrapped(
                 state.masterKey,
                 myIdentity.private_keys_wrapped_by_master,
+                identityBundleAad(
+                    ownerUserId,
+                    myIdentity.identity_version,
+                    myIdentity.signing_public_key_b64,
+                    myIdentity.key_agreement_public_key_b64,
+                ),
             );
             const mySigningPkB64 = toBase64(identity.signingKey.publicKey);
 
             // Get friend's identity from server
             const friendIdentity = await api.getUserIdentity(userId);
-
-            if (!ownerUserId) {
-                throw new Error("Not authenticated");
-            }
 
             // A changed identity makes the stored shared secret (and therefore
             // the old safety code) invalid. Block the view instead of showing a
@@ -731,7 +782,7 @@ function FriendsContent() {
             // The safety code MUST include the shared secret. A public-keys-only
             // fallback produces different words from the ones shown during the
             // handshake, which is worse than showing no code at all.
-            const sharedSecret = await loadSharedSecret(userId, state.masterKey);
+            const sharedSecret = await loadSharedSecret(userId, ownerUserId, state.masterKey);
             if (!sharedSecret) {
                 throw new Error(
                     "此裝置沒有這位好友的 shared secret，無法顯示安全碼。請重新建立好友關係以重新產生。",

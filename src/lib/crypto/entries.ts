@@ -1,6 +1,7 @@
 import sodium from 'libsodium-wrappers-sumo';
 import type { CipherEnvelope } from './types';
 import { fromBase64, ready, toBase64 } from './utils';
+import { AAD_ENVELOPE_VERSION, envelopeAadForDecrypt } from './aad';
 
 /**
  * Generates a random symmetric key (32 bytes) for an entry.
@@ -13,14 +14,18 @@ export const generateEntryKey = async (): Promise<Uint8Array> => {
 /**
  * Wraps (encrypts) an Entry Key using the Master Key.
  */
-export const wrapEntryKey = async (masterKey: Uint8Array, entryKey: Uint8Array): Promise<CipherEnvelope> => {
+export const wrapEntryKey = async (
+  masterKey: Uint8Array,
+  entryKey: Uint8Array,
+  aad: Uint8Array,
+): Promise<CipherEnvelope> => {
   await ready();
 
   const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
 
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
     entryKey,
-    null,
+    aad,
     null,
     nonce,
     masterKey
@@ -30,14 +35,19 @@ export const wrapEntryKey = async (masterKey: Uint8Array, entryKey: Uint8Array):
     ciphertext_b64: toBase64(ciphertext),
     alg: 'XChaCha20-Poly1305',
     nonce_b64: toBase64(nonce),
-    version: 1,
+    aad_b64: toBase64(aad),
+    version: AAD_ENVELOPE_VERSION,
   };
 };
 
 /**
  * Unwraps (decrypts) an Entry Key using the Master Key.
  */
-export const unwrapEntryKey = async (masterKey: Uint8Array, envelope: CipherEnvelope): Promise<Uint8Array> => {
+export const unwrapEntryKey = async (
+  masterKey: Uint8Array,
+  envelope: CipherEnvelope,
+  expectedAad: Uint8Array,
+): Promise<Uint8Array> => {
   await ready();
 
   if (envelope.alg !== 'XChaCha20-Poly1305') {
@@ -46,12 +56,13 @@ export const unwrapEntryKey = async (masterKey: Uint8Array, envelope: CipherEnve
 
   const ciphertext = fromBase64(envelope.ciphertext_b64);
   const nonce = fromBase64(envelope.nonce_b64);
+  const aad = envelopeAadForDecrypt(envelope, expectedAad);
 
   try {
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       ciphertext,
-      null,
+      aad,
       nonce,
       masterKey
     );
@@ -63,14 +74,18 @@ export const unwrapEntryKey = async (masterKey: Uint8Array, envelope: CipherEnve
 /**
  * Encrypts an entry payload (e.g. text content or manifest) using the Entry Key.
  */
-export const encryptEntryPayload = async (entryKey: Uint8Array, payload: Uint8Array): Promise<CipherEnvelope> => {
+export const encryptEntryPayload = async (
+  entryKey: Uint8Array,
+  payload: Uint8Array,
+  aad: Uint8Array,
+): Promise<CipherEnvelope> => {
   await ready();
 
   const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
 
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
     payload,
-    null,
+    aad,
     null,
     nonce,
     entryKey
@@ -80,14 +95,19 @@ export const encryptEntryPayload = async (entryKey: Uint8Array, payload: Uint8Ar
     ciphertext_b64: toBase64(ciphertext),
     alg: 'XChaCha20-Poly1305',
     nonce_b64: toBase64(nonce),
-    version: 1,
+    aad_b64: toBase64(aad),
+    version: AAD_ENVELOPE_VERSION,
   };
 };
 
 /**
  * Decrypts an entry payload using the Entry Key.
  */
-export const decryptEntryPayload = async (entryKey: Uint8Array, envelope: CipherEnvelope): Promise<Uint8Array> => {
+export const decryptEntryPayload = async (
+  entryKey: Uint8Array,
+  envelope: CipherEnvelope,
+  expectedAad: Uint8Array,
+): Promise<Uint8Array> => {
   await ready();
 
   if (envelope.alg !== 'XChaCha20-Poly1305') {
@@ -96,12 +116,13 @@ export const decryptEntryPayload = async (entryKey: Uint8Array, envelope: Cipher
 
   const ciphertext = fromBase64(envelope.ciphertext_b64);
   const nonce = fromBase64(envelope.nonce_b64);
+  const aad = envelopeAadForDecrypt(envelope, expectedAad);
 
   try {
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null,
       ciphertext,
-      null,
+      aad,
       nonce,
       entryKey
     );

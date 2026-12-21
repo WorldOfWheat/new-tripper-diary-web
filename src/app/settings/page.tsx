@@ -21,7 +21,7 @@ interface LoginRecord {
 }
 
 // Change Master Key card component (extracted to prevent re-mount on parent re-render)
-function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: Record<string, string | number>) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
+function ChangeMasterKeyCard({ masterKey, ownerUserId, t, onStatus, onLogout }: { masterKey: Uint8Array; ownerUserId: string; t: (key: string, params?: Record<string, string | number>) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
     const [open, setOpen] = useState(false);
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
@@ -58,8 +58,17 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             const sodium = (await import("libsodium-wrappers-sumo")).default;
             await sodium.ready;
             const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
-            const { unwrapIdentityPrivateKeys, wrapIdentityPrivateKeys, restoreIdentityFromBundle, deriveLegacyIdentityKeys } =
-                await import("@/lib/crypto/identity");
+            const {
+                unwrapIdentityPrivateKeys,
+                wrapIdentityPrivateKeys,
+                restoreIdentityFromBundle,
+                deriveLegacyIdentityKeys,
+                decryptPrivateKey,
+                encryptPrivateKey,
+                InvalidIdentityBundleError,
+            } = await import("@/lib/crypto/identity");
+            const { identityBundleAad, friendSecretAad, entryKeyAad, isAadEnvelope } =
+                await import("@/lib/crypto/aad");
             const {
                 rewrapLocalPendingHandshakes,
                 unwrapPendingHandshakeKey,
@@ -69,27 +78,37 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             } = await import("@/lib/crypto/friends");
 
             const identity = await api.getCryptoIdentity();
+            const identityAad = identityBundleAad(
+                ownerUserId,
+                identity.identity_version,
+                identity.signing_public_key_b64,
+                identity.key_agreement_public_key_b64,
+            );
+            const identityEnvelope = identity.private_keys_wrapped_by_master as CipherEnvelope;
 
             // Re-wrap the SAME identity private keys with the new Master Key.
             // The identity key pair is long-lived: its public keys must NOT change,
             // otherwise existing friend handshakes break.
             let newPrivateKeysWrapped: CipherEnvelope;
             try {
-                const bundle = await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+                const bundle = await unwrapIdentityPrivateKeys(masterKey, identityEnvelope, identityAad);
                 const restored = await restoreIdentityFromBundle(bundle);
-                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, restored);
-            } catch {
+                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, restored, identityAad);
+            } catch (err) {
+                if (!(err instanceof InvalidIdentityBundleError) || isAadEnvelope(identityEnvelope)) {
+                    throw err;
+                }
                 // Legacy format: the wrapped payload is the raw Ed25519 signing key.
                 // Reconstruct the legacy derived identity so the public keys stay identical.
                 const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
-                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
+                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity, identityAad);
             }
 
             // Flush any secret that currently exists only in this browser
             // before re-wrapping everything. Failures are retried on the next
             // friends/settings load; they must not silently remain local-only.
             try {
-                const sharedSync = await syncSharedSecretsToServer(masterKey);
+                const sharedSync = await syncSharedSecretsToServer(masterKey, ownerUserId);
                 if (sharedSync.failed > 0) {
                     console.warn(
                         `${sharedSync.failed} shared secret(s) are still local-only`,
@@ -99,7 +118,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 console.warn("Failed to sync shared secrets before re-key", err);
             }
             try {
-                const pendingSync = await uploadLocalPendingHandshakes(masterKey);
+                const pendingSync = await uploadLocalPendingHandshakes(masterKey, ownerUserId);
                 if (pendingSync.failed > 0) {
                     console.warn(
                         `${pendingSync.failed} pending handshake key(s) are still local-only`,
@@ -139,9 +158,14 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                     // Get entry detail to get the wrapped entry key
                     const entryDetail = await api.getEntry(entry.entry_id);
                     if (!entryDetail.entry_key_wrapped_by_master) return null;
+                    const entryAad = entryKeyAad(
+                        ownerUserId,
+                        entryDetail.payload_objects.text_object_id,
+                        entryDetail.payload_objects.image_object_ids,
+                    );
                     // Unwrap with old master key, re-wrap with new master key
-                    const entryKey = await unwrapEntryKey(masterKey, entryDetail.entry_key_wrapped_by_master);
-                    const reWrapped = await wrapEntryKey(newSetup.masterKey, entryKey);
+                    const entryKey = await unwrapEntryKey(masterKey, entryDetail.entry_key_wrapped_by_master, entryAad);
+                    const reWrapped = await wrapEntryKey(newSetup.masterKey, entryKey, entryAad);
                     return {
                         entry_id: entry.entry_id,
                         entry_key_ciphertext: reWrapped.ciphertext_b64,
@@ -156,18 +180,21 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             // Re-wrap all friend secrets
             const rewrappedFriendSecrets = await Promise.all(
                 (friendSecretsRes.secrets || []).map(async (fs: FriendSecretItem) => {
-                    const unwrapped = await unwrapEntryKey(masterKey, {
+                    const friendAad = friendSecretAad(ownerUserId, fs.friend_user_id);
+                    const unwrapped = await decryptPrivateKey(masterKey, {
                         ciphertext_b64: fs.wrapped_secret.ciphertext_b64,
                         alg: fs.wrapped_secret.alg,
                         nonce_b64: fs.wrapped_secret.nonce_b64,
+                        aad_b64: fs.wrapped_secret.aad_b64,
                         version: fs.wrapped_secret.version,
-                    });
-                    const reWrapped = await wrapEntryKey(newSetup.masterKey, unwrapped);
+                    }, friendAad);
+                    const reWrapped = await encryptPrivateKey(newSetup.masterKey, unwrapped, friendAad);
                     return {
                         friend_user_id: fs.friend_user_id,
                         ciphertext_b64: reWrapped.ciphertext_b64,
                         alg: reWrapped.alg,
                         nonce_b64: reWrapped.nonce_b64,
+                        aad_b64: reWrapped.aad_b64 ?? null,
                         version: reWrapped.version,
                     };
                 })
@@ -187,10 +214,16 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                             const key = await unwrapPendingHandshakeKey(
                                 masterKey,
                                 keyRes.wrapped_ephemeral_private_key,
+                                ownerUserId,
+                                req.friend_request_id,
+                                req.to_user.user_id,
                             );
                             const reWrapped = await wrapPendingHandshakeKey(
                                 newSetup.masterKey,
                                 key,
+                                ownerUserId,
+                                req.friend_request_id,
+                                req.to_user.user_id,
                             );
                             return {
                                 friend_request_id: req.friend_request_id,
@@ -234,7 +267,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
             // Keep locally cached pending handshakes usable with the new key.
             // Best-effort: the server copy is authoritative and can be restored.
             try {
-                await rewrapLocalPendingHandshakes(masterKey, newSetup.masterKey);
+                await rewrapLocalPendingHandshakes(masterKey, newSetup.masterKey, ownerUserId);
             } catch {
                 // Ignore local cache failures after the server re-key committed.
             }
@@ -251,7 +284,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
         } finally {
             setChanging(false);
         }
-    }, [masterKey, newPassword, confirmPassword, t, onStatus, onLogout]);
+    }, [masterKey, ownerUserId, newPassword, confirmPassword, t, onStatus, onLogout]);
 
     return (
         <>
@@ -746,7 +779,7 @@ export default function SettingsPage() {
 
                 {/* Change Master Key Card */}
                 {state.stage === "authenticated" && state.masterKey && (
-                    <ChangeMasterKeyCard masterKey={state.masterKey} t={t} onStatus={setStatus} onLogout={logout} />
+                    <ChangeMasterKeyCard masterKey={state.masterKey} ownerUserId={state.userId} t={t} onStatus={setStatus} onLogout={logout} />
                 )}
 
                 {/* Login History Card */}

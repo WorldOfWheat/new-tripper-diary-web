@@ -6,9 +6,11 @@ import { secureStorage } from "@/lib/storage";
 import { deriveMasterKey, signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
 import {
     generateIdentityKeys,
+    InvalidIdentityBundleError,
     unwrapIdentityPrivateKeys,
     wrapIdentityPrivateKeys,
 } from "@/lib/crypto/identity";
+import { identityBundleAad, isAadEnvelope } from "@/lib/crypto/aad";
 import { toBase64 } from "@/lib/crypto/utils";
 import type { CipherEnvelope } from "@/lib/crypto/types";
 
@@ -120,16 +122,29 @@ async function clearSession() {
  * derived identity (so the public keys stay identical), and re-upload it wrapped
  * as the new bundle format. This is idempotent: new-format users are skipped.
  */
-async function migrateLegacyIdentityIfNeeded(masterKey: Uint8Array): Promise<void> {
+async function migrateLegacyIdentityIfNeeded(masterKey: Uint8Array, ownerUserId: string): Promise<void> {
     try {
         const identity = await api.getCryptoIdentity();
+        const wrappedEnvelope = identity.private_keys_wrapped_by_master as CipherEnvelope;
+        const aad = identityBundleAad(
+            ownerUserId,
+            identity.identity_version,
+            identity.signing_public_key_b64,
+            identity.key_agreement_public_key_b64,
+        );
 
         // Already in the new bundle format → nothing to do
         try {
-            await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
+            await unwrapIdentityPrivateKeys(masterKey, wrappedEnvelope, aad);
             return;
-        } catch {
-            // Not a bundle → likely legacy, continue below
+        } catch (err) {
+            // Only a legacy v1 raw-key payload is eligible for migration. A
+            // failed AEAD/AAD check or a tampered v2 envelope must not be
+            // silently replaced with derived keys.
+            if (isAadEnvelope(wrappedEnvelope) || !(err instanceof InvalidIdentityBundleError)) {
+                console.warn("Identity migration skipped: wrapped identity failed integrity checks.");
+                return;
+            }
         }
 
         const { deriveLegacyIdentityKeys, wrapIdentityPrivateKeys: wrapBundle } =
@@ -148,7 +163,7 @@ async function migrateLegacyIdentityIfNeeded(masterKey: Uint8Array): Promise<voi
             return;
         }
 
-        const wrapped = await wrapBundle(masterKey, legacyIdentity);
+        const wrapped = await wrapBundle(masterKey, legacyIdentity, aad);
         await api.setCryptoIdentity({
             identity_version: identity.identity_version,
             signing_public_key_b64: identity.signing_public_key_b64,
@@ -353,12 +368,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             // Wrap the identity private keys (Ed25519 signing + X25519 agreement)
             // with the Master Key. There are no prekeys: handshakes are interactive.
-            const wrappedIdentity = await wrapIdentityPrivateKeys(mk, identity);
+            const signingPublicKeyB64 = toBase64(identity.signingKey.publicKey);
+            const agreementPublicKeyB64 = toBase64(identity.keyAgreementKey.publicKey);
+            const wrappedIdentity = await wrapIdentityPrivateKeys(
+                mk,
+                identity,
+                identityBundleAad(userId, 1, signingPublicKeyB64, agreementPublicKeyB64),
+            );
 
             await api.setCryptoIdentity({
                 identity_version: 1,
-                signing_public_key_b64: toBase64(identity.signingKey.publicKey),
-                key_agreement_public_key_b64: toBase64(identity.keyAgreementKey.publicKey),
+                signing_public_key_b64: signingPublicKeyB64,
+                key_agreement_public_key_b64: agreementPublicKeyB64,
                 private_keys_wrapped_by_master: wrappedIdentity,
                 device_label: navigator.userAgent?.slice(0, 128) || "web",
             });
@@ -399,7 +420,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
             // Best-effort: upgrade legacy (derived) identities to the fixed-key bundle format.
             // Runs before we hand control back so subsequent handshakes use the new format.
-            await migrateLegacyIdentityIfNeeded(mk);
+            await migrateLegacyIdentityIfNeeded(mk, userId);
 
             await persistMasterKey(mk);
             setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });

@@ -131,7 +131,9 @@ the web app.
 
 ## Known limitations
 
-- A forgotten Master Password cannot be recovered.
+- A forgotten Master Password can only be recovered if the user enrolled a
+  recovery passphrase (or has a PRF-capable passkey with an envelope); otherwise
+  encrypted data cannot be recovered.
 - ZIP export is plaintext and leaves the E2EE boundary.
 - A `friends`-visibility entry created before the friendship and without a
   `Share` record returns 404 to the friend.

@@ -142,6 +142,17 @@ export function passkeyMasterKeyAad(
   ]);
 }
 
+export function recoveryKekContext(ownerUserId: string): Uint8Array {
+  return buildAad("recovery-kek", [ownerUserId]);
+}
+
+export function recoveryMasterKeyAad(
+  ownerUserId: string,
+  version: number,
+): Uint8Array {
+  return buildAad("recovery-master-key", [ownerUserId, version]);
+}
+
 export function handshakeGreetingAad(
   context: {
     protocol: string;

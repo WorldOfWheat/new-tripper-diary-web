@@ -114,6 +114,27 @@ Master Key，用戶端使用 WebAuthn 的 **PRF extension**（`prf`，CTAP2 `hma
 - 若遺失所有 passkey 且忘記 Master Password，日記仍無法復原；請保留密碼或設定
   多把 passkey 作為復原路徑。
 
+## 復原通行碼
+
+可選的復原通行碼會包裝**同一把** Master Key，讓忘記主密碼時仍可取回日記；它不會
+取代或衍生 Master Key。
+
+- 設定頁會產生 140-bit 通行碼
+  （`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`，類 Crockford 字母表）並只顯示一次。
+  用戶端以獨立 salt + 參數的 Argon2id 推導 KEK，再用 XChaCha20-Poly1305 包裝
+  Master Key，產生 `version: 2` envelope，AAD 為
+  `("recovery-master-key", ownerUserId, version)`。
+- 伺服器只在 `recovery_key_envelopes` 儲存 envelope 與 KDF 參數，透過
+  `PUT /me/recovery-key` 更新。因 envelope 等同密碼，通行碼採高熵產生而非自選；
+  `PUT`/`DELETE` 需附上新的 master-key challenge proof，避免只有登入 session
+  就能覆寫復原路徑。
+- 在主密鑰畫面點「忘記主密碼？使用復原通行碼」後，會呼叫
+  `GET /me/recovery-key`、推導 KEK、解開 Master Key，並以既有 verifier 驗證；
+  接著在一次 `/me/re-key` 中改成新的主密碼，同時以同一組復原通行碼重新包裝新
+  Master Key（`new_recovery_key`）。
+- 一般更改主密碼不會帶 `new_recovery_key`，伺服器會在 re-key 時刪除舊的復原
+  envelope；之後需重新設定復原通行碼。
+
 ## 密碼身分
 
 `generateIdentityKeys()` 產生：
@@ -315,8 +336,9 @@ entry key；結果張貼到 `/shares` 並存為 `Share`。收件者透過 `/entr
 
 ## 資料救援、匯出與刪除
 
-- **Master Password 無法復原。** Master Key 由密碼衍生且從未存到伺服器；若密碼與
-  所有已解鎖裝置都遺失，加密日記將無法取回。
+- **沒有復原路徑時 Master Password 無法復原。** Master Key 由密碼衍生且從未存到
+  伺服器；若忘記密碼且未設定復原通行碼、也沒有支援 PRF 的 passkey，加密日記將
+  無法取回。
 - **匯出為明文。** `exportArchive.ts` 產生的 ZIP 是在裝置上解密後的內容，已離開
   E2EE 邊界；請視為敏感資料，不要上傳到共享儲存。
 - **刪除。** 刪除日記會移除伺服器上的中介資料與物件，但本機匯出、瀏覽器下載或

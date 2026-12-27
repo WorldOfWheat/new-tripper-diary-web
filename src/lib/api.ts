@@ -276,6 +276,27 @@ export interface MasterKeyChangeRequest {
   new_private_keys_wrapped_by_master: CipherEnvelope;
 }
 
+// Recovery passphrase (Master Key envelope wrapped by Argon2id-derived KEK)
+export interface RecoveryKeyDataPayload {
+  kdf_params: KDFParams;
+  salt_b64: string;
+  envelope: CipherEnvelope;
+}
+
+export interface RecoveryKeyUpsertRequest extends RecoveryKeyDataPayload {
+  challenge_id: string;
+  proof_b64: string;
+}
+
+export interface RecoveryKeyResponse {
+  configured: boolean;
+  kdf_params?: KDFParams | null;
+  salt_b64?: string | null;
+  envelope?: CipherEnvelope | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
 // Crypto Identity
 export interface CryptoIdentityUpsertRequest {
   identity_version: number;
@@ -803,6 +824,29 @@ export const api = {
     });
   },
 
+  // ── Recovery passphrase ────────────────────────────────────────────────
+
+  /** Get the recovery-passphrase envelope (or configured=false) */
+  getRecoveryKey: async (): Promise<RecoveryKeyResponse> => {
+    return request('/me/recovery-key');
+  },
+
+  /** Store/replace the recovery-passphrase envelope (requires a fresh MK proof) */
+  putRecoveryKey: async (payload: RecoveryKeyUpsertRequest): Promise<StatusOk> => {
+    return request('/me/recovery-key', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Disable the recovery passphrase (requires a fresh MK proof) */
+  deleteRecoveryKey: async (payload: { challenge_id: string; proof_b64: string }): Promise<StatusOk> => {
+    return request('/me/recovery-key', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+
   // ── Crypto Identity ────────────────────────────────────────────────────
 
   /** Change master key (requires old challenge proof + new verifier + re-wrapped private keys) */
@@ -861,6 +905,8 @@ export const api = {
       aad_b64?: string | null;
       version: number;
     }[];
+    /** Wraps the NEW Master Key with the existing recovery passphrase. */
+    new_recovery_key?: RecoveryKeyDataPayload;
   }): Promise<StatusOk> => {
     return request('/me/re-key', {
       method: 'POST',

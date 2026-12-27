@@ -20,6 +20,12 @@ import {
     unwrapMasterKeyWithPasskey,
     wrapMasterKeyWithPasskey,
 } from "@/lib/crypto/passkey";
+import {
+    deriveRecoveryKek,
+    normalizeRecoveryPassphrase,
+    unwrapMasterKeyWithRecovery,
+} from "@/lib/crypto/recovery";
+import { rekeyMasterKey } from "@/lib/rekey";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                             */
@@ -40,6 +46,7 @@ export interface AuthContextValue {
     enablePasskeyUnlock: (credentialId: string) => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
     verifyMasterPassword: (password: string) => Promise<void>;
+    recoverMasterPassword: (recoveryPassphrase: string, newPassword: string) => Promise<void>;
     logout: () => void;
 }
 
@@ -508,6 +515,66 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     }, []);
 
+    /**
+     * Unlocks the Master Key with the recovery passphrase and immediately
+     * re-keys to a new master password. The same recovery passphrase is
+     * re-wrapped around the new Master Key so recovery stays configured.
+     */
+    const recoverMasterPassword = useCallback(async (recoveryPassphrase: string, newPassword: string) => {
+        const current = stateRef.current;
+        const isValidStage =
+            current.stage === "oauth_done" ||
+            (current.stage === "authenticated" && current.masterKey === null);
+        if (!isValidStage) return;
+
+        const { jwt, userId, displayName } = current;
+        const needsMasterKeySetup = current.stage === "oauth_done" ? current.needsMasterKeySetup : false;
+        setState({ stage: "loading" });
+        try {
+            const status = await api.getRecoveryKey();
+            if (!status.configured || !status.envelope || !status.salt_b64 || !status.kdf_params) {
+                throw new Error("Recovery passphrase is not configured for this account.");
+            }
+
+            const kek = await deriveRecoveryKek(
+                recoveryPassphrase,
+                {
+                    salt_b64: status.salt_b64,
+                    opslimit: status.kdf_params.t,
+                    memlimit: status.kdf_params.m,
+                },
+                userId,
+            );
+            const recoveredMasterKey = await unwrapMasterKeyWithRecovery(status.envelope, kek, userId);
+
+            const challenge = await api.getChallenge();
+            const proof = await signChallenge(recoveredMasterKey, challenge.challenge_b64);
+            const result = await api.verifyChallenge(challenge.challenge_id, proof);
+            if (!result.valid) {
+                throw new Error("Invalid recovery passphrase");
+            }
+
+            const newMasterKey = await rekeyMasterKey({
+                masterKey: recoveredMasterKey,
+                newPassword,
+                ownerUserId: userId,
+                recoveryPassphrase: normalizeRecoveryPassphrase(recoveryPassphrase),
+            });
+
+            await migrateLegacyIdentityIfNeeded(newMasterKey, userId);
+            await persistMasterKey(newMasterKey);
+            setState({ stage: "authenticated", jwt, masterKey: newMasterKey, userId, displayName });
+        } catch (err) {
+            console.error("Recovery passphrase error:", err);
+            if (current.stage === "oauth_done") {
+                setState({ stage: "oauth_done", jwt, needsMasterKeySetup, userId, displayName });
+            } else {
+                setState({ stage: "authenticated", jwt, masterKey: null, userId, displayName });
+            }
+            throw err;
+        }
+    }, []);
+
     const logout = useCallback(async () => {
         // Clear session on client side; server will clear the httpOnly cookies via /auth/logout
         try {
@@ -744,8 +811,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const value = useMemo<AuthContextValue>(
-        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, enablePasskeyUnlock, setupMasterPassword, verifyMasterPassword, logout }),
-        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, enablePasskeyUnlock, setupMasterPassword, verifyMasterPassword, logout]
+        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, enablePasskeyUnlock, setupMasterPassword, verifyMasterPassword, recoverMasterPassword, logout }),
+        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, enablePasskeyUnlock, setupMasterPassword, verifyMasterPassword, recoverMasterPassword, logout]
     );
 
     return <AuthContext value={value}>{children}</AuthContext>;

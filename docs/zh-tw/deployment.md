@@ -116,7 +116,8 @@ IndexedDB 在 0.1.0 與 1.0.0 間相容，因為 client 支援舊身分格式。
 
 ## 已知限制
 
-- Master Password 遺失無法復原。
+- 忘記 Master Password 時，只有在使用者曾設定復原通行碼（或有支援 PRF 且已包裝
+  envelope 的 passkey）時才能復原；否則加密資料無法取回。
 - ZIP 匯出是明文，已離開 E2EE 邊界。
 - 友誼建立前建立、且沒有 `Share` 記錄的 friends 可見日記，朋友會得到 404。
 - 解鎖期間 Master Key 可在瀏覽器讀取，XSS 或遭入侵的部署可繞過該 session 的 E2EE。

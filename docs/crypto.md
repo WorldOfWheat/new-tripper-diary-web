@@ -132,6 +132,32 @@ Security properties and limits:
 - Losing every passkey while forgetting the Master Password still makes entries
   unrecoverable; keep the password or multiple passkeys as recovery paths.
 
+## Recovery passphrase
+
+An optional recovery passphrase wraps the **same** Master Key so a forgotten
+Master Password does not lose the diary. It does not replace or derive the
+Master Key.
+
+- Settings generates a 140-bit code (`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`,
+  Crockford-style alphabet) and shows it once. The client derives a KEK with
+  Argon2id using an independent salt + params, then wraps the Master Key with
+  XChaCha20-Poly1305 as a `version: 2` envelope whose AAD is
+  `("recovery-master-key", ownerUserId, version)`.
+- The server stores only the envelope plus KDF params in
+  `recovery_key_envelopes` via `PUT /me/recovery-key`. Because the envelope is
+  password-equivalent, the passphrase is generated high-entropy rather than
+  chosen, and the KDF params are stored per user. `PUT`/`DELETE` require a fresh
+  master-key challenge proof so an authenticated session alone cannot overwrite
+  the recovery path.
+- On the master-key screen, "Forgot master password?" fetches
+  `GET /me/recovery-key`, derives the KEK, unwraps the Master Key, verifies it
+  against the existing verifier, then re-keys to a new master password in one
+  `/me/re-key` call. The same recovery passphrase is re-wrapped around the new
+  Master Key inside that call (`new_recovery_key`).
+- A normal master-password change omits `new_recovery_key`, so the server
+  deletes the stale recovery envelope during re-key; the user must set up a
+  new recovery passphrase afterwards.
+
 ## Crypto identity
 
 `generateIdentityKeys()` produces:
@@ -364,9 +390,10 @@ friend. The recipient gets a 404.
 
 ## Recovery, export, and deletion
 
-- **The Master Password is unrecoverable.** The Master Key is derived from the
-  password and never stored on the server; if the password and every unlocked
-  device are lost, encrypted diaries cannot be recovered.
+- **The Master Password is unrecoverable without a recovery path.** The Master
+  Key is derived from the password and never stored on the server. If the
+  password is forgotten and there is no enrolled recovery passphrase or
+  PRF-capable passkey, encrypted diaries cannot be recovered.
 - **Export is plaintext.** The ZIP produced by `exportArchive.ts` is decrypted on
   the device and has left the E2EE boundary; treat it as sensitive and do not
   upload it to shared storage.

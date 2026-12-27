@@ -27,7 +27,8 @@ cp .env.example .env.local      # if present
 | Variable | Required | Default | Description |
 | -------- | -------- | ------- | ----------- |
 | `NEXT_PUBLIC_API_URL` | Yes (or `API_URL`) | `http://localhost:8000` | Backend base URL |
-| `API_URL` | No | — | Runtime override read by the `RuntimeConfig` server component; preferred for Docker/k8s because it is not inlined at build time |
+| `API_URL` | No | — | Runtime override read by the `RuntimeConfig` server component; preferred for Docker/k8s because it is not inlined at build time. Also used at build time to include the API origin in the CSP |
+| `S3_PUBLIC_ORIGIN` | No | — | Build-time origin of the S3/MinIO endpoint, added to the CSP `connect-src` |
 | `NEXT_PUBLIC_APP_URL` | No | `http://localhost:3000` | Used by Playwright as the app base URL |
 | `NEXT_PUBLIC_GIT_HASH` | No | git short hash | Displayed in the UI; injected at build time |
 
@@ -64,15 +65,18 @@ docker compose up -d
 Or run each side manually:
 
 ```bash
-# backend
+# backend (SQLite dev: tables are created on startup; Alembic is PostgreSQL-only)
 cd ../tripper-diary-server
 uv sync
-alembic upgrade head
 uv run uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 # frontend (this directory)
 pnpm dev
 ```
+
+With a PostgreSQL `DATABASE_URL`, run `alembic upgrade head` before uvicorn. The
+default SQLite development database relies on the startup `create_all`, so do
+not run Alembic against it (see the server's `docs/deployment.md`).
 
 Open http://localhost:3000. The backend must be reachable at
 `NEXT_PUBLIC_API_URL` (default `http://localhost:8000`).
@@ -101,8 +105,9 @@ request. Prefer passing `API_URL` for true runtime overrides on Docker/k8s —
 
 - Pages live under `src/app/<route>/page.tsx` and are mostly `"use client"`
   because crypto and IndexedDB are browser-only.
-- Backend access goes through `src/lib/api.ts` only; do not call `fetch`
-  directly from components.
+- Backend access goes through `src/lib/api.ts`; the only direct `fetch` probes
+  are `AuthProvider`'s cookie-session checks (`/me` and
+  `/me/master-key/challenge`). Do not call `fetch` directly from new components.
 - Crypto code lives in `src/lib/crypto/` and must stay browser-safe (no Node
   APIs). Call `await ready()` before any sodium operation.
 - User-visible strings go through `src/lib/i18n.ts` (`t()` / `useTranslation()`);

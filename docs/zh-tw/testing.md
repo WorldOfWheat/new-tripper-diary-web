@@ -18,7 +18,9 @@
 ## 密碼學單元測試（Vitest）
 
 `src/lib/crypto/__tests__/` 隔離測試原語與流程：master key 衍生、身分包裝/解包與
-遷移、entry key 包裝/解包、互動式交握、分享/re-key，以及驗證詞。
+遷移、entry key 包裝/解包、互動式交握、pending-handshake 狀態、re-key、AAD context
+綁定（含跨 context 拒絕與 v1 相容）、驗證詞，以及 passkey PRF 包裝 Master Key
+（KEK 推導、AAD 綁定、PRF 輸出擷取、舊版／竄改 envelope 拒絕）。
 
 ```bash
 pnpm test          # 單次執行
@@ -30,8 +32,9 @@ Vitest 使用 `vitest.config.ts`，其中鏡射了 tsconfig 的 `@/* → ./src/*
 
 ## API 整合測試（Playwright）
 
-`e2e/api-integration.spec.ts` 與 `e2e/friends-integration.spec.ts` 在 **Node 執行
-——不開瀏覽器**。它們打到**真實後端**，並使用**真實的用戶端密碼學模組**，不是 mock。
+`e2e/api-integration.spec.ts` 在 **Node 執行——不開瀏覽器**。它透過 Playwright 的
+`APIRequestContext` 打到真實後端，並以測試專用登入端點認證；不涉及用戶端密碼學
+模組。
 
 ```bash
 pnpm test:api
@@ -49,35 +52,35 @@ cd ../tripper-diary-server && ENV=TEST uv run uvicorn app.main:app --host 0.0.0.
 
 > 正式環境絕不可用 `ENV=TEST` 執行後端。它會繞過認證並放寬 cookie 旗標。
 
-前置條件：後端環境已設定（`uv sync`）且資料庫已 migration。請見
+前置條件：後端環境已設定（`uv sync`）。在 `ENV=TEST` 下，伺服器啟動時會用
+SQLite 自動建表，因此這次執行不需要 migration。請見
 [伺服器 README](../../../tripper-diary-server/README.md)。
 
 只跑單一 spec 或依測試名稱篩選：
 
 ```bash
-npx playwright test --project=api friends-integration
-npx playwright test --project=api -g "safety code"
+npx playwright test --project=api api-integration
+npx playwright test --project=api -g "entries"
 ```
 
-### 整合測試實際驗證什麼
+### 整合測試涵蓋範圍
 
-好友/分享測試套件驗證的是安全性質，不只是 HTTP 狀態碼：
+- 健康檢查與已設定的 OAuth provider 列表。
+- 認證：未認證 `/me` 回 401；`/testing/login` 簽發可用 cookie、相同 email 具冪等
+  性、登出會清除 session。
+- 密碼身分來回存取與公開身分查詢。
+- 日記 CRUD（建立/讀取/PATCH/刪除）與每位使用者資料隔離。
+- 好友搜尋與初始好友列表。
+- 404、422 與 `{ error: { code, message } }` 錯誤信封的形狀。
 
-- **雙方安全碼一致** —— 兩邊推導出相同的六個詞。
-- **竄改會被偵測** —— 伺服器替換身分金鑰時，推導出的詞不同（測試斷言它們*不*相等）。
-- **錯誤簽章被拒絕** —— `Invalid handshake signature`。
-- **密文原樣轉送** —— 包裝後的 entry key 在來回前後逐位元組相同。
-- **收件者取得完全相同金鑰** —— 並用它解密真實 payload。
-- **授權邊界成立** —— 非收件者得到 404、擁有者被提示使用 master key（400）、未認證
-  呼叫得到 401。
+密碼學層級的不變量（handshake-v3 推導、安全碼、身分釘選、pending-handshake
+金鑰、entry key 包裝、re-key）由 `src/lib/crypto/__tests__/` 的 Vitest 套件涵蓋。
 
-### 已知限制（斷言目前行為）
+### 已知限制（尚無 E2E 測試涵蓋）
 
-`e2e/friends-integration.spec.ts` 包含 *"a friends-visible entry with no Share
-record returns 404"*。它斷言的是**目前、不理想**的行為：若日記以
-`visibility="friends"` 儲存但沒有 `Share` 紀錄（例如友誼在日記建立後才形成），朋友
-無法取得金鑰，因為伺服器只有以 master key 包裝的副本，無法重新包裝。若實作
-auto-share-on-accept，**此測試必須反轉**。
+沒有 `Share` 紀錄的 `friends` 可見日記會讓朋友得到 404（擁有者必須重新儲存日記
+才能建立 share）。這仍是文件中記錄的產品限制，見
+[deployment.md](deployment.md#已知限制)。
 
 ## 瀏覽器 e2e 測試
 

@@ -20,7 +20,10 @@
 
 `src/lib/crypto/__tests__/` exercises the primitives and flows in isolation:
 master key derivation, identity wrapping/unwrapping and migration, entry key
-wrap/unwrap, the interactive handshake, sharing/re-key, and verification words.
+wrap/unwrap, the interactive handshake, pending-handshake state, re-key, AAD
+context binding (including cross-context rejection and v1 compatibility),
+verification words, and passkey PRF Master Key wrapping (KEK derivation, AAD
+binding, PRF output extraction, legacy/tampered envelope rejection).
 
 ```bash
 pnpm test          # single run
@@ -32,9 +35,9 @@ so modules importing `@/lib/...` resolve correctly.
 
 ## API integration tests (Playwright)
 
-`e2e/api-integration.spec.ts` and `e2e/friends-integration.spec.ts` run in
-**Node — no browser**. They hit the **real backend** and use the **real client
-crypto modules**, not mocks.
+`e2e/api-integration.spec.ts` runs in **Node — no browser**. It hits the real
+backend through Playwright's `APIRequestContext` and authenticates with the
+test-only login endpoint; no client crypto modules are involved.
 
 ```bash
 pnpm test:api
@@ -53,38 +56,36 @@ warning banner when the testing router is active.
 > Never run the backend with `ENV=TEST` in production. It bypasses
 > authentication and relaxes cookie flags.
 
-Prerequisites: the backend environment is set up (`uv sync`) and its database is
-migrated. See the [server README](../../tripper-diary-server/README.md).
+Prerequisites: the backend environment is set up (`uv sync`). Under `ENV=TEST`
+the server creates SQLite tables on startup, so no migration step is needed for
+this run. See the [server README](../../tripper-diary-server/README.md).
 
 Filter one spec or test name:
 
 ```bash
-npx playwright test --project=api friends-integration
-npx playwright test --project=api -g "safety code"
+npx playwright test --project=api api-integration
+npx playwright test --project=api -g "entries"
 ```
 
-### What the integration tests assert
+### What the integration tests cover
 
-The friend/sharing suites verify security properties, not just HTTP codes:
+- Health check and the configured OAuth provider list.
+- Authentication: unauthenticated `/me` returns 401; `/testing/login` issues a
+  usable cookie, is idempotent for the same email, and logout clears the session.
+- Crypto identity round-trip and public identity lookup.
+- Entry CRUD (create/read/patch/delete) and per-user scoping.
+- Friend search and the initial friends list.
+- Error envelope shapes for 404, 422, and `{ error: { code, message } }`.
 
-- **Safety codes match on both sides** — both parties derive the same six words.
-- **Tampering is detected** — a server-substituted identity key yields different
-  words (the test asserts they are *not* equal).
-- **Bad signatures are rejected** — `Invalid handshake signature`.
-- **Ciphertext is relayed unmodified** — wrapped entry keys compare byte-for-byte
-  before and after the round trip.
-- **The recipient recovers the exact key** — and uses it to decrypt a real payload.
-- **Authorization boundaries hold** — non-recipients get 404, owners are told to
-  use their master key (400), unauthenticated calls get 401.
+Crypto-level invariants (handshake-v3 derivation, safety words, identity
+pinning, pending-handshake keys, entry key wrapping, re-key) are covered by the
+Vitest suite in `src/lib/crypto/__tests__/`.
 
-### Known limitation (asserted current behaviour)
+### Known limitation (not covered by an E2E test)
 
-`e2e/friends-integration.spec.ts` includes *"a friends-visible entry with no
-Share record returns 404"*. It asserts **current, undesired** behaviour: if an
-entry is saved with `visibility="friends"` but no `Share` exists (e.g. the
-friendship formed later), the friend cannot obtain the key because the server
-holds only the master-key-wrapped copy and cannot re-wrap it. If auto-share-on-
-accept is implemented, **this test must be inverted**.
+A `friends`-visibility entry with no `Share` record returns 404 to the friend
+(the owner must re-save it to create a share). This remains a documented
+product limitation; see [deployment.md](deployment.md#known-limitations).
 
 ## Browser e2e tests
 

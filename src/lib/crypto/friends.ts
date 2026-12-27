@@ -4,6 +4,14 @@ import { fromBase64, ready, toBase64 } from './utils';
 import { decryptPrivateKey, encryptPrivateKey } from './identity';
 import { secureStorage } from '@/lib/storage';
 import { api } from '@/lib/api';
+import {
+  AAD_ENVELOPE_VERSION,
+  envelopeAadForDecrypt,
+  friendSecretAad,
+  handshakeGreetingAad,
+  pendingHandshakeKeyAad,
+  shareEntryKeyAad,
+} from './aad';
 
 const SHARED_SECRETS_KEY = "tripper_friend_secrets";
 const PENDING_HANDSHAKES_KEY = "tripper_pending_handshakes_v3";
@@ -156,6 +164,7 @@ async function getSecretsMap(): Promise<Record<string, StoredSecret>> {
 export async function storeSharedSecret(
   userId: string,
   sharedSecret: Uint8Array,
+  ownerUserId: string,
   masterKey?: Uint8Array,
 ): Promise<boolean> {
   // Upload first. A handshake-derived secret must never exist only in this
@@ -163,7 +172,11 @@ export async function storeSharedSecret(
   if (!masterKey) return false;
 
   try {
-    const wrapped = await encryptPrivateKey(masterKey, sharedSecret);
+    const wrapped = await encryptPrivateKey(
+      masterKey,
+      sharedSecret,
+      friendSecretAad(ownerUserId, userId),
+    );
     await api.putFriendSecret(userId, wrapped);
   } catch {
     return false;
@@ -190,6 +203,7 @@ export async function storeSharedSecret(
  */
 export async function loadSharedSecret(
   userId: string,
+  ownerUserId: string,
   masterKey?: Uint8Array,
 ): Promise<Uint8Array | null> {
   const map = await getSecretsMap();
@@ -204,17 +218,20 @@ export async function loadSharedSecret(
 
   if (masterKey) {
     try {
-      const { decryptPrivateKey } = await import('@/lib/crypto/identity');
       const serverSecrets = await api.getFriendSecrets();
       const found = serverSecrets.secrets.find(s => s.friend_user_id === userId);
       if (found) {
-        const secret = await decryptPrivateKey(masterKey, {
-          ciphertext_b64: found.wrapped_secret.ciphertext_b64,
-          alg: found.wrapped_secret.alg,
-          nonce_b64: found.wrapped_secret.nonce_b64,
-          aad_b64: undefined,
-          version: found.wrapped_secret.version,
-        });
+        const secret = await decryptPrivateKey(
+          masterKey,
+          {
+            ciphertext_b64: found.wrapped_secret.ciphertext_b64,
+            alg: found.wrapped_secret.alg,
+            nonce_b64: found.wrapped_secret.nonce_b64,
+            aad_b64: found.wrapped_secret.aad_b64,
+            version: found.wrapped_secret.version,
+          },
+          friendSecretAad(ownerUserId, userId),
+        );
         map[userId] = {
           userId,
           sharedSecretB64: toBase64(secret),
@@ -249,25 +266,46 @@ async function getPendingMap(): Promise<Record<string, PendingHandshake>> {
 export async function wrapPendingHandshakeKey(
   masterKey: Uint8Array,
   ephemeralPrivateKey: Uint8Array,
+  ownerUserId: string,
+  friendRequestId: string,
+  recipientUserId: string,
 ): Promise<CipherEnvelope> {
-  return encryptPrivateKey(masterKey, ephemeralPrivateKey);
+  return encryptPrivateKey(
+    masterKey,
+    ephemeralPrivateKey,
+    pendingHandshakeKeyAad(ownerUserId, friendRequestId, recipientUserId),
+  );
 }
 
 /** Unwrap a stored or server-fetched pending-handshake private key. */
 export async function unwrapPendingHandshakeKey(
   masterKey: Uint8Array,
   envelope: CipherEnvelope,
+  ownerUserId: string,
+  friendRequestId: string,
+  recipientUserId: string,
 ): Promise<Uint8Array> {
-  return decryptPrivateKey(masterKey, envelope);
+  return decryptPrivateKey(
+    masterKey,
+    envelope,
+    pendingHandshakeKeyAad(ownerUserId, friendRequestId, recipientUserId),
+  );
 }
 
 /** Resolve a pending handshake's private key, supporting legacy plaintext rows. */
 export async function resolvePendingHandshakeKey(
   masterKey: Uint8Array,
   pending: PendingHandshake,
+  ownerUserId: string,
 ): Promise<Uint8Array | null> {
   if (pending.wrappedEphemeralPrivateKey) {
-    return unwrapPendingHandshakeKey(masterKey, pending.wrappedEphemeralPrivateKey);
+    return unwrapPendingHandshakeKey(
+      masterKey,
+      pending.wrappedEphemeralPrivateKey,
+      ownerUserId,
+      pending.friendRequestId,
+      pending.recipientUserId,
+    );
   }
   if (pending.ephemeralPrivateKeyB64) {
     return fromBase64(pending.ephemeralPrivateKeyB64);
@@ -282,6 +320,7 @@ export async function resolvePendingHandshakeKey(
  */
 export async function syncSharedSecretsToServer(
   masterKey: Uint8Array,
+  ownerUserId: string,
 ): Promise<{ uploaded: number; failed: number }> {
   const map = await getSecretsMap();
   const ids = Object.keys(map);
@@ -298,6 +337,7 @@ export async function syncSharedSecretsToServer(
       const wrapped = await encryptPrivateKey(
         masterKey,
         fromBase64(map[id].sharedSecretB64),
+        friendSecretAad(ownerUserId, id),
       );
       await api.putFriendSecret(id, wrapped);
       uploaded += 1;
@@ -316,6 +356,7 @@ export async function syncSharedSecretsToServer(
  */
 export async function uploadLocalPendingHandshakes(
   masterKey: Uint8Array,
+  ownerUserId: string,
 ): Promise<{ uploaded: number; failed: number }> {
   const map = await getPendingMap();
   let uploaded = 0;
@@ -329,6 +370,9 @@ export async function uploadLocalPendingHandshakes(
         wrapped = await wrapPendingHandshakeKey(
           masterKey,
           fromBase64(pending.ephemeralPrivateKeyB64),
+          ownerUserId,
+          pending.friendRequestId,
+          pending.recipientUserId,
         );
       }
       if (!wrapped) continue;
@@ -361,6 +405,7 @@ export async function uploadLocalPendingHandshakes(
 export async function rewrapLocalPendingHandshakes(
   oldMasterKey: Uint8Array,
   newMasterKey: Uint8Array,
+  ownerUserId: string,
 ): Promise<void> {
   const map = await getPendingMap();
   let changed = false;
@@ -371,10 +416,16 @@ export async function rewrapLocalPendingHandshakes(
       const key = await unwrapPendingHandshakeKey(
         oldMasterKey,
         pending.wrappedEphemeralPrivateKey,
+        ownerUserId,
+        pending.friendRequestId,
+        pending.recipientUserId,
       );
       pending.wrappedEphemeralPrivateKey = await wrapPendingHandshakeKey(
         newMasterKey,
         key,
+        ownerUserId,
+        pending.friendRequestId,
+        pending.recipientUserId,
       );
       changed = true;
     } catch {
@@ -433,33 +484,43 @@ export const generateSharedSecret = async (myPrivateKey: Uint8Array, theirPublic
 /**
  * Encrypts a message using the Shared Secret.
  */
-export const encryptWithSharedSecret = async (sharedSecret: Uint8Array, payload: Uint8Array): Promise<CipherEnvelope> => {
+export const encryptWithSharedSecret = async (
+  sharedSecret: Uint8Array,
+  payload: Uint8Array,
+  aad: Uint8Array,
+): Promise<CipherEnvelope> => {
   await ready();
   const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
-    payload, null, null, nonce, sharedSecret
+    payload, aad, null, nonce, sharedSecret
   );
   return {
     ciphertext_b64: toBase64(ciphertext),
     alg: 'XChaCha20-Poly1305',
     nonce_b64: toBase64(nonce),
-    version: 1,
+    aad_b64: toBase64(aad),
+    version: AAD_ENVELOPE_VERSION,
   };
 };
 
 /**
  * Decrypts a message using the Shared Secret.
  */
-export const decryptWithSharedSecret = async (sharedSecret: Uint8Array, envelope: CipherEnvelope): Promise<Uint8Array> => {
+export const decryptWithSharedSecret = async (
+  sharedSecret: Uint8Array,
+  envelope: CipherEnvelope,
+  expectedAad: Uint8Array,
+): Promise<Uint8Array> => {
   await ready();
   if (envelope.alg !== 'XChaCha20-Poly1305') {
     throw new Error(`Unsupported algorithm: ${envelope.alg}`);
   }
   const ciphertext = fromBase64(envelope.ciphertext_b64);
   const nonce = fromBase64(envelope.nonce_b64);
+  const aad = envelopeAadForDecrypt(envelope, expectedAad);
   try {
     return sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
-      null, ciphertext, null, nonce, sharedSecret
+      null, ciphertext, aad, nonce, sharedSecret
     );
   } catch {
     throw new Error('Failed to decrypt data with Shared Secret.');
@@ -470,26 +531,38 @@ export const decryptWithSharedSecret = async (sharedSecret: Uint8Array, envelope
  * Encrypts an entry key for sharing with a friend using the shared secret.
  */
 export async function encryptEntryKeyForFriend(
-  friendUserId: string,
+  fromUserId: string,
+  toUserId: string,
+  entryId: string,
   entryKey: Uint8Array,
   masterKey?: Uint8Array,
 ): Promise<CipherEnvelope | null> {
-  const secret = await loadSharedSecret(friendUserId, masterKey);
+  const secret = await loadSharedSecret(toUserId, fromUserId, masterKey);
   if (!secret) return null;
-  return await encryptWithSharedSecret(secret, entryKey);
+  return await encryptWithSharedSecret(
+    secret,
+    entryKey,
+    shareEntryKeyAad(fromUserId, toUserId, entryId),
+  );
 }
 
 /**
  * Decrypts an entry key received from a friend using the shared secret.
  */
 export async function decryptEntryKeyFromFriend(
-  friendUserId: string,
+  fromUserId: string,
+  toUserId: string,
+  entryId: string,
   envelope: CipherEnvelope,
   masterKey?: Uint8Array,
 ): Promise<Uint8Array | null> {
-  const secret = await loadSharedSecret(friendUserId, masterKey);
+  const secret = await loadSharedSecret(fromUserId, toUserId, masterKey);
   if (!secret) return null;
-  return await decryptWithSharedSecret(secret, envelope);
+  return await decryptWithSharedSecret(
+    secret,
+    envelope,
+    shareEntryKeyAad(fromUserId, toUserId, entryId),
+  );
 }
 
 // ── handshake-v3 steps ─────────────────────────────────────────────────
@@ -596,6 +669,11 @@ export async function acceptResponderHandshake(
   const payloadCipher = await encryptWithSharedSecret(
     sharedSecret,
     sodium.from_string(greeting),
+    handshakeGreetingAad(
+      context,
+      params.initiatorEphemeralPublicKeyB64,
+      toBase64(ephemeral.publicKey),
+    ),
   );
 
   const responderTranscript = buildResponderTranscript(
@@ -667,7 +745,15 @@ export async function completeInitiatorHandshake(
   const sharedSecret = deriveSharedSecretV3([dh1, dh2, dh3], context);
 
   // Decrypt the greeting to prove both sides derived the same secret.
-  await decryptWithSharedSecret(sharedSecret, params.recipientPayloadCipher);
+  await decryptWithSharedSecret(
+    sharedSecret,
+    params.recipientPayloadCipher,
+    handshakeGreetingAad(
+      context,
+      toBase64(initiatorEphemeral),
+      params.recipientEphemeralPublicKeyB64,
+    ),
+  );
 
   return sharedSecret;
 }

@@ -7,13 +7,19 @@ import {
   unwrapIdentityPrivateKeys,
   restoreIdentityFromBundle,
   deriveLegacyIdentityKeys,
+  resolveIdentityFromWrapped,
 } from '../identity';
 import { setupMasterKey } from '../masterKey';
+import { identityBundleAad } from '../aad';
 import { ready, toBase64 } from '../utils';
 
 describe('Crypto: identity', () => {
+  const testAad = identityBundleAad('owner-1', 1, 'signing-pk', 'agreement-pk');
+  const otherAad = identityBundleAad('owner-2', 1, 'signing-pk', 'agreement-pk');
+
   it('should generate valid identity keys', async () => {
     await ready();
+
     const identity = await generateIdentityKeys();
 
     // Ed25519 public keys are 32 bytes, private keys are 64 bytes
@@ -32,14 +38,15 @@ describe('Crypto: identity', () => {
     const identity = await generateIdentityKeys();
 
     // Encrypt the signing private key
-    const envelope = await encryptPrivateKey(masterKey, identity.signingKey.privateKey);
+    const envelope = await encryptPrivateKey(masterKey, identity.signingKey.privateKey, testAad);
 
     expect(envelope.alg).toBe('XChaCha20-Poly1305');
     expect(envelope.ciphertext_b64).toBeTruthy();
     expect(envelope.nonce_b64).toBeTruthy();
+    expect(envelope.version).toBe(2);
 
     // Decrypt it back
-    const decryptedPrivateKey = await decryptPrivateKey(masterKey, envelope);
+    const decryptedPrivateKey = await decryptPrivateKey(masterKey, envelope, testAad);
 
     // Should match the original private key exactly
     expect(decryptedPrivateKey).toEqual(identity.signingKey.privateKey);
@@ -52,9 +59,19 @@ describe('Crypto: identity', () => {
     const { masterKey: wrongKey } = await setupMasterKey('wrong-password');
     const identity = await generateIdentityKeys();
 
-    const envelope = await encryptPrivateKey(correctKey, identity.signingKey.privateKey);
+    const envelope = await encryptPrivateKey(correctKey, identity.signingKey.privateKey, testAad);
 
-    await expect(decryptPrivateKey(wrongKey, envelope)).rejects.toThrow(/Failed to decrypt/);
+    await expect(decryptPrivateKey(wrongKey, envelope, testAad)).rejects.toThrow(/Failed to decrypt/);
+  });
+
+  it('should throw an error if decrypted with a different AAD context', async () => {
+    await ready();
+
+    const { masterKey } = await setupMasterKey('password');
+    const identity = await generateIdentityKeys();
+    const envelope = await encryptPrivateKey(masterKey, identity.signingKey.privateKey, testAad);
+
+    await expect(decryptPrivateKey(masterKey, envelope, otherAad)).rejects.toThrow(/Failed to decrypt/);
   });
 
   it('should wrap and unwrap the full identity private key bundle', async () => {
@@ -63,10 +80,11 @@ describe('Crypto: identity', () => {
     const { masterKey } = await setupMasterKey('password');
     const identity = await generateIdentityKeys();
 
-    const envelope = await wrapIdentityPrivateKeys(masterKey, identity);
+    const envelope = await wrapIdentityPrivateKeys(masterKey, identity, testAad);
     expect(envelope.alg).toBe('XChaCha20-Poly1305');
+    expect(envelope.version).toBe(2);
 
-    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope, testAad);
     expect(bundle.signing_private_key_b64).toBe(toBase64(identity.signingKey.privateKey));
     expect(bundle.agreement_private_key_b64).toBe(toBase64(identity.keyAgreementKey.privateKey));
   });
@@ -77,8 +95,8 @@ describe('Crypto: identity', () => {
     const { masterKey } = await setupMasterKey('password');
     const identity = await generateIdentityKeys();
 
-    const envelope = await wrapIdentityPrivateKeys(masterKey, identity);
-    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+    const envelope = await wrapIdentityPrivateKeys(masterKey, identity, testAad);
+    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope, testAad);
     const restored = await restoreIdentityFromBundle(bundle);
 
     expect(toBase64(restored.signingKey.publicKey)).toBe(toBase64(identity.signingKey.publicKey));
@@ -95,15 +113,15 @@ describe('Crypto: identity', () => {
     const identity = await generateIdentityKeys();
 
     // Initial wrap with the old master key
-    const oldEnvelope = await wrapIdentityPrivateKeys(oldKey, identity);
+    const oldEnvelope = await wrapIdentityPrivateKeys(oldKey, identity, testAad);
 
     // Re-key: unwrap with old, re-wrap with new (same identity)
-    const bundle = await unwrapIdentityPrivateKeys(oldKey, oldEnvelope);
+    const bundle = await unwrapIdentityPrivateKeys(oldKey, oldEnvelope, testAad);
     const restored = await restoreIdentityFromBundle(bundle);
-    const newEnvelope = await wrapIdentityPrivateKeys(newKey, restored);
+    const newEnvelope = await wrapIdentityPrivateKeys(newKey, restored, testAad);
 
     // The new envelope must be decryptable with the new key only
-    const bundleAfter = await unwrapIdentityPrivateKeys(newKey, newEnvelope);
+    const bundleAfter = await unwrapIdentityPrivateKeys(newKey, newEnvelope, testAad);
     const restoredAfter = await restoreIdentityFromBundle(bundleAfter);
 
     // Public keys MUST be unchanged — this is the whole point of the fix
@@ -111,7 +129,19 @@ describe('Crypto: identity', () => {
     expect(toBase64(restoredAfter.keyAgreementKey.publicKey)).toBe(toBase64(identity.keyAgreementKey.publicKey));
 
     // The old key must no longer decrypt the new envelope
-    await expect(unwrapIdentityPrivateKeys(oldKey, newEnvelope)).rejects.toThrow(/Failed to decrypt/);
+    await expect(unwrapIdentityPrivateKeys(oldKey, newEnvelope, testAad)).rejects.toThrow(/Failed to decrypt/);
+  });
+
+  it('should not fall back to legacy derivation when a v2 bundle fails AAD', async () => {
+    await ready();
+
+    const { masterKey } = await setupMasterKey('password');
+    const identity = await generateIdentityKeys();
+    const envelope = await wrapIdentityPrivateKeys(masterKey, identity, testAad);
+
+    await expect(
+      resolveIdentityFromWrapped(masterKey, envelope, otherAad),
+    ).rejects.toThrow(/Failed to decrypt/);
   });
 
   it('should derive deterministic legacy identity keys from the master key', async () => {

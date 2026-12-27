@@ -37,6 +37,10 @@ Resolution order for API calls:
 `NEXT_PUBLIC_GIT_HASH` or the build's git checkout. Both are displayed in the
 footer and are useful for confirming which release is live.
 
+The CSP `connect-src` is evaluated during `next build`, so pass `API_URL` and
+`S3_PUBLIC_ORIGIN` as build args (the provided `Dockerfile` and Compose stack
+accept both).
+
 ## S3 bucket CORS
 
 Encrypted objects are uploaded and downloaded directly from S3/MinIO with
@@ -93,7 +97,11 @@ crypto initialization will fail. Test with the production build, not just
 
 The app requires Web Crypto, IndexedDB, and WebAssembly. Passkeys require a
 platform authenticator and a secure context (HTTPS, or `localhost` in
-development).
+development). Passkey-based Master Key unlock additionally requires an
+authenticator/browser that supports the WebAuthn **PRF** extension; support
+varies by platform and security key. Users on unsupported authenticators just
+continue to enter their master password (the `/auth/master-key` fallback), so
+PRF is additive rather than a hard requirement.
 
 ## Release checklist
 
@@ -108,6 +116,9 @@ development).
 - [ ] Backend `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN` and `CORS_ORIGINS` match
       this deployment.
 - [ ] A login + create/read/delete entry round trip works in a real browser.
+- [ ] Passkey login works; on a PRF-capable authenticator, quick unlock can be
+      enabled in Settings and unlocks without the master password (otherwise
+      verify the master-password fallback).
 - [ ] The footer shows the expected `APP_VERSION` and `GIT_HASH`.
 
 ## Rollback
@@ -120,7 +131,9 @@ the web app.
 
 ## Known limitations
 
-- A forgotten Master Password cannot be recovered.
+- A forgotten Master Password can only be recovered if the user enrolled a
+  recovery passphrase (or has a PRF-capable passkey with an envelope); otherwise
+  encrypted data cannot be recovered.
 - ZIP export is plaintext and leaves the E2EE boundary.
 - A `friends`-visibility entry created before the friendship and without a
   `Share` record returns 404 to the friend.

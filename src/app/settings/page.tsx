@@ -6,11 +6,11 @@ import { Shield, Fingerprint, CheckCircle, AlertCircle, User, Smartphone, Histor
 import { useAuth } from "@/components/providers/AuthProvider";
 import { useTranslation } from "@/lib/i18n";
 import { Button } from "@/components/ui/Button";
-import { api, type ApiEntrySummary, type FriendSecretItem } from "@/lib/api";
+import { api } from "@/lib/api";
 import { formatDateTime } from "@/lib/formatDate";
-import { signChallenge, setupMasterKey } from "@/lib/crypto/masterKey";
-import type { CipherEnvelope } from "@/lib/crypto/types";
+import { rekeyMasterKey } from "@/lib/rekey";
 import { Modal, ConfirmModal } from "@/components/ui/Modal";
+import { RecoveryPassphraseCard } from "@/components/settings/RecoveryPassphraseCard";
 
 interface LoginRecord {
     id: string;
@@ -21,16 +21,34 @@ interface LoginRecord {
 }
 
 // Change Master Key card component (extracted to prevent re-mount on parent re-render)
-function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: Uint8Array; t: (key: string, params?: Record<string, string | number>) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
+function ChangeMasterKeyCard({ masterKey, ownerUserId, t, onStatus, onLogout }: { masterKey: Uint8Array; ownerUserId: string; t: (key: string, params?: Record<string, string | number>) => string; onStatus: (s: { type: "success" | "error"; message: string }) => void; onLogout: () => void }) {
     const [open, setOpen] = useState(false);
     const [currentPassword, setCurrentPassword] = useState("");
     const [newPassword, setNewPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
     const [changing, setChanging] = useState(false);
+    const [confirming, setConfirming] = useState(false);
     const [showCurrent, setShowCurrent] = useState(false);
     const [showNew, setShowNew] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
     const [error, setError] = useState<string | null>(null);
+
+    const handleProceedToConfirm = useCallback(() => {
+        setError(null);
+        if (!masterKey) {
+            setError(t("settings.master_key.no_current"));
+            return;
+        }
+        if (newPassword.length < 6) {
+            setError(t("settings.master_key.password_too_short"));
+            return;
+        }
+        if (newPassword !== confirmPassword) {
+            setError(t("settings.master_key.password_mismatch"));
+            return;
+        }
+        setConfirming(true);
+    }, [masterKey, newPassword, confirmPassword, t]);
 
     const handleChange = useCallback(async () => {
         setError(null);
@@ -49,198 +67,15 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 
         setChanging(true);
         try {
-            const challenge = await api.getChallenge();
-            const challengeId = challenge.challenge_id;
-            const challengeB64 = challenge.challenge_b64;
-            const oldProofB64 = await signChallenge(masterKey, challengeB64);
-            const newSetup = await setupMasterKey(newPassword);
-
-            const sodium = (await import("libsodium-wrappers-sumo")).default;
-            await sodium.ready;
-            const { unwrapEntryKey, wrapEntryKey } = await import("@/lib/crypto/entries");
-            const { unwrapIdentityPrivateKeys, wrapIdentityPrivateKeys, restoreIdentityFromBundle, deriveLegacyIdentityKeys } =
-                await import("@/lib/crypto/identity");
-            const {
-                rewrapLocalPendingHandshakes,
-                unwrapPendingHandshakeKey,
-                wrapPendingHandshakeKey,
-                syncSharedSecretsToServer,
-                uploadLocalPendingHandshakes,
-            } = await import("@/lib/crypto/friends");
-
-            const identity = await api.getCryptoIdentity();
-
-            // Re-wrap the SAME identity private keys with the new Master Key.
-            // The identity key pair is long-lived: its public keys must NOT change,
-            // otherwise existing friend handshakes break.
-            let newPrivateKeysWrapped: CipherEnvelope;
-            try {
-                const bundle = await unwrapIdentityPrivateKeys(masterKey, identity.private_keys_wrapped_by_master as CipherEnvelope);
-                const restored = await restoreIdentityFromBundle(bundle);
-                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, restored);
-            } catch {
-                // Legacy format: the wrapped payload is the raw Ed25519 signing key.
-                // Reconstruct the legacy derived identity so the public keys stay identical.
-                const legacyIdentity = await deriveLegacyIdentityKeys(masterKey);
-                newPrivateKeysWrapped = await wrapIdentityPrivateKeys(newSetup.masterKey, legacyIdentity);
-            }
-
-            // Flush any secret that currently exists only in this browser
-            // before re-wrapping everything. Failures are retried on the next
-            // friends/settings load; they must not silently remain local-only.
-            try {
-                const sharedSync = await syncSharedSecretsToServer(masterKey);
-                if (sharedSync.failed > 0) {
-                    console.warn(
-                        `${sharedSync.failed} shared secret(s) are still local-only`,
-                    );
-                }
-            } catch (err) {
-                console.warn("Failed to sync shared secrets before re-key", err);
-            }
-            try {
-                const pendingSync = await uploadLocalPendingHandshakes(masterKey);
-                if (pendingSync.failed > 0) {
-                    console.warn(
-                        `${pendingSync.failed} pending handshake key(s) are still local-only`,
-                    );
-                }
-            } catch (err) {
-                console.warn("Failed to sync pending handshakes before re-key", err);
-            }
-
-            // Fetch all entries (with cursor pagination), friend secrets, and
-            // pending handshakes whose ephemeral keys must be re-wrapped.
-            const [friendSecretsRes, outgoingRes] = await Promise.all([
-                api.getFriendSecrets(),
-                // Older servers do not have the outgoing endpoint (and never
-                // stored wrapped pending keys), so treat 404 as "none".
-                api.getOutgoingRequests(200).catch((err) => {
-                    if ((err as { statusCode?: number }).statusCode === 404) {
-                        return { requests: [] };
-                    }
-                    throw err;
-                }),
-            ]);
-
-            // Paginate through all entries to handle any number of diaries
-            const allEntries: ApiEntrySummary[] = [];
-            let cursor: string | undefined;
-            while (true) {
-                const page = await api.getEntries({ limit: 200, cursor });
-                allEntries.push(...(page.entries || []));
-                if (!page.next_cursor) break;
-                cursor = page.next_cursor;
-            }
-
-            // Re-wrap all entry keys with new master key
-            const rewrappedEntries = await Promise.all(
-                allEntries.map(async (entry) => {
-                    // Get entry detail to get the wrapped entry key
-                    const entryDetail = await api.getEntry(entry.entry_id);
-                    if (!entryDetail.entry_key_wrapped_by_master) return null;
-                    // Unwrap with old master key, re-wrap with new master key
-                    const entryKey = await unwrapEntryKey(masterKey, entryDetail.entry_key_wrapped_by_master);
-                    const reWrapped = await wrapEntryKey(newSetup.masterKey, entryKey);
-                    return {
-                        entry_id: entry.entry_id,
-                        entry_key_ciphertext: reWrapped.ciphertext_b64,
-                        entry_key_alg: reWrapped.alg,
-                        entry_key_nonce: reWrapped.nonce_b64,
-                        entry_key_aad: reWrapped.aad_b64 ?? null,
-                        entry_key_version: reWrapped.version,
-                    };
-                })
-            );
-
-            // Re-wrap all friend secrets
-            const rewrappedFriendSecrets = await Promise.all(
-                (friendSecretsRes.secrets || []).map(async (fs: FriendSecretItem) => {
-                    const unwrapped = await unwrapEntryKey(masterKey, {
-                        ciphertext_b64: fs.wrapped_secret.ciphertext_b64,
-                        alg: fs.wrapped_secret.alg,
-                        nonce_b64: fs.wrapped_secret.nonce_b64,
-                        version: fs.wrapped_secret.version,
-                    });
-                    const reWrapped = await wrapEntryKey(newSetup.masterKey, unwrapped);
-                    return {
-                        friend_user_id: fs.friend_user_id,
-                        ciphertext_b64: reWrapped.ciphertext_b64,
-                        alg: reWrapped.alg,
-                        nonce_b64: reWrapped.nonce_b64,
-                        version: reWrapped.version,
-                    };
-                })
-            );
-
-            // Re-wrap pending-handshake ephemeral keys, if any. A transient
-            // failure here must abort the re-key: leaving a key wrapped by the
-            // old Master Key would make that handshake unrecoverable.
-            const rewrappedPendingHandshakeKeys = await Promise.all(
-                (outgoingRes.requests || [])
-                    .filter((req) => req.has_wrapped_ephemeral_key)
-                    .map(async (req) => {
-                        try {
-                            const keyRes = await api.getPendingEphemeralKey(
-                                req.friend_request_id,
-                            );
-                            const key = await unwrapPendingHandshakeKey(
-                                masterKey,
-                                keyRes.wrapped_ephemeral_private_key,
-                            );
-                            const reWrapped = await wrapPendingHandshakeKey(
-                                newSetup.masterKey,
-                                key,
-                            );
-                            return {
-                                friend_request_id: req.friend_request_id,
-                                ciphertext_b64: reWrapped.ciphertext_b64,
-                                alg: reWrapped.alg,
-                                nonce_b64: reWrapped.nonce_b64,
-                                aad_b64: reWrapped.aad_b64 ?? null,
-                                version: reWrapped.version,
-                            };
-                        } catch (err) {
-                            // A key that expired or was completed concurrently is
-                            // already gone; skip it. Other failures must abort the
-                            // re-key so no key stays wrapped by the old Master Key.
-                            if ((err as { statusCode?: number }).statusCode === 404) {
-                                return null;
-                            }
-                            throw err;
-                        }
-                    })
-            );
-            const pendingHandshakeKeys = rewrappedPendingHandshakeKeys.filter(
-                (key): key is NonNullable<typeof key> => key !== null,
-            );
-
-            // Single atomic re-key call
-            await api.reKey({
-                old_challenge_id: challengeId,
-                old_proof_b64: oldProofB64,
-                new_verifier: {
-                    verifier_version: 1,
-                    kdf_params: { name: "argon2id", m: newSetup.kdfParams.memlimit, t: newSetup.kdfParams.opslimit, p: 1 },
-                    salt_b64: newSetup.kdfParams.salt_b64,
-                    verifier_b64: newSetup.verifier_b64,
-                },
-                new_private_keys_wrapped_by_master: newPrivateKeysWrapped,
-                entries: rewrappedEntries.filter((e): e is NonNullable<typeof e> => e !== null),
-                friend_secrets: rewrappedFriendSecrets,
-                pending_handshake_keys: pendingHandshakeKeys,
+            await rekeyMasterKey({
+                masterKey,
+                newPassword,
+                ownerUserId,
             });
-
-            // Keep locally cached pending handshakes usable with the new key.
-            // Best-effort: the server copy is authoritative and can be restored.
-            try {
-                await rewrapLocalPendingHandshakes(masterKey, newSetup.masterKey);
-            } catch {
-                // Ignore local cache failures after the server re-key committed.
-            }
 
             onStatus({ type: "success", message: t("settings.master_key.success") });
             setOpen(false);
+            setConfirming(false);
             // Force logout so user re-authenticates with a refreshed token
             onLogout();
             setCurrentPassword("");
@@ -251,7 +86,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
         } finally {
             setChanging(false);
         }
-    }, [masterKey, newPassword, confirmPassword, t, onStatus, onLogout]);
+    }, [masterKey, ownerUserId, newPassword, confirmPassword, t, onStatus, onLogout]);
 
     return (
         <>
@@ -272,64 +107,96 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
                 </Button>
             </div>
 
-            <Modal open={open} onClose={() => { if (!changing) { setOpen(false); setError(null); } }}
+            <Modal open={open} onClose={() => { if (!changing) { setOpen(false); setConfirming(false); setError(null); } }}
                 title={t("settings.master_key.title")}
                 testId="settings-master-key-modal"
                 footer={
                     <div className="flex justify-end gap-2">
-                        <Button variant="ghost" data-testid="settings-master-key-modal-cancel-button" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
-                            {t("common.cancel")}
-                        </Button>
-                        <Button variant="primary" data-testid="settings-master-key-modal-submit-button" onClick={handleChange} loading={changing}
-                            disabled={changing || !currentPassword || !newPassword || !confirmPassword}>
-                            {changing ? t("settings.master_key.changing") : t("settings.master_key.change")}
-                        </Button>
+                        {confirming ? (
+                            <>
+                                <Button variant="ghost" data-testid="settings-master-key-back-button" onClick={() => { setConfirming(false); setError(null); }} disabled={changing}>
+                                    {t("settings.master_key.back")}
+                                </Button>
+                                <Button variant="danger" data-testid="settings-master-key-confirm-button" onClick={handleChange} loading={changing} disabled={changing}>
+                                    {changing ? t("settings.master_key.changing") : t("settings.master_key.confirm_change")}
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <Button variant="ghost" data-testid="settings-master-key-modal-cancel-button" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
+                                    {t("common.cancel")}
+                                </Button>
+                                <Button variant="primary" data-testid="settings-master-key-modal-submit-button" onClick={handleProceedToConfirm}
+                                    disabled={changing || !currentPassword || !newPassword || !confirmPassword}>
+                                    {t("settings.master_key.change")}
+                                </Button>
+                            </>
+                        )}
                     </div>
                 }>
-                <div className="space-y-4">
-                    {error && (
-                        <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
-                    )}
-                    <div>
-                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.current_password")}</label>
-                        <div className="relative">
-                            <input type={showCurrent ? "text" : "password"} data-testid="settings-master-key-current-password-input" value={currentPassword}
-                                onChange={(e) => setCurrentPassword(e.target.value)}
-                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                placeholder="••••••••" />
-                            <button type="button" data-testid="settings-master-key-current-password-toggle" onClick={() => setShowCurrent(!showCurrent)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
-                                {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
+                {confirming ? (
+                    <div data-testid="settings-master-key-confirm-step" className="space-y-4">
+                        {error && (
+                            <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
+                        )}
+                        <div className="flex items-start gap-3 p-3 rounded-xl bg-red-500/10 border border-red-400/20">
+                            <AlertCircle className="h-5 w-5 text-red-300 flex-shrink-0 mt-0.5" />
+                            <p className="text-sm font-medium text-red-100">{t("settings.master_key.confirm_title")}</p>
+                        </div>
+                        <p className="text-sm text-white/70">{t("settings.master_key.confirm_intro")}</p>
+                        <ul className="space-y-2 text-sm text-white/80 list-disc pl-5">
+                            <li data-testid="settings-master-key-confirm-passkey">{t("settings.master_key.confirm_passkey")}</li>
+                            <li data-testid="settings-master-key-confirm-recovery">{t("settings.master_key.confirm_recovery")}</li>
+                            <li data-testid="settings-master-key-confirm-reencrypt">{t("settings.master_key.confirm_reencrypt")}</li>
+                            <li data-testid="settings-master-key-confirm-logout">{t("settings.master_key.confirm_logout")}</li>
+                        </ul>
+                    </div>
+                ) : (
+                    <div className="space-y-4">
+                        {error && (
+                            <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
+                        )}
+                        <div>
+                            <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.current_password")}</label>
+                            <div className="relative">
+                                <input type={showCurrent ? "text" : "password"} data-testid="settings-master-key-current-password-input" value={currentPassword}
+                                    onChange={(e) => setCurrentPassword(e.target.value)}
+                                    className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    placeholder="••••••••" />
+                                <button type="button" data-testid="settings-master-key-current-password-toggle" onClick={() => setShowCurrent(!showCurrent)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                    {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.new_password")}</label>
+                            <div className="relative">
+                                <input type={showNew ? "text" : "password"} data-testid="settings-master-key-new-password-input" value={newPassword}
+                                    onChange={(e) => setNewPassword(e.target.value)}
+                                    className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    placeholder="••••••••" />
+                                <button type="button" data-testid="settings-master-key-new-password-toggle" onClick={() => setShowNew(!showNew)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                    {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.confirm_password")}</label>
+                            <div className="relative">
+                                <input type={showConfirm ? "text" : "password"} data-testid="settings-master-key-confirm-password-input" value={confirmPassword}
+                                    onChange={(e) => setConfirmPassword(e.target.value)}
+                                    className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    placeholder="••••••••" />
+                                <button type="button" data-testid="settings-master-key-confirm-password-toggle" onClick={() => setShowConfirm(!showConfirm)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                    {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
                         </div>
                     </div>
-                    <div>
-                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.new_password")}</label>
-                        <div className="relative">
-                            <input type={showNew ? "text" : "password"} data-testid="settings-master-key-new-password-input" value={newPassword}
-                                onChange={(e) => setNewPassword(e.target.value)}
-                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                placeholder="••••••••" />
-                            <button type="button" data-testid="settings-master-key-new-password-toggle" onClick={() => setShowNew(!showNew)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
-                                {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
-                        </div>
-                    </div>
-                    <div>
-                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.confirm_password")}</label>
-                        <div className="relative">
-                            <input type={showConfirm ? "text" : "password"} data-testid="settings-master-key-confirm-password-input" value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                placeholder="••••••••" />
-                            <button type="button" data-testid="settings-master-key-confirm-password-toggle" onClick={() => setShowConfirm(!showConfirm)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
-                                {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                )}
             </Modal>
         </>
     );
@@ -338,7 +205,7 @@ function ChangeMasterKeyCard({ masterKey, t, onStatus, onLogout }: { masterKey: 
 export default function SettingsPage() {
     const { t, locale } = useTranslation();
     const router = useRouter();
-    const { state, registerPasskey, logout } = useAuth();
+    const { state, registerPasskey, enablePasskeyUnlock, logout } = useAuth();
     const [status, setStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
     const [registering, setRegistering] = useState(false);
     const [loginRecords, setLoginRecords] = useState<LoginRecord[]>([]);
@@ -352,8 +219,9 @@ export default function SettingsPage() {
     const [telegramLoading, setTelegramLoading] = useState(true);
     const [telegramGenerating, setTelegramGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
-    const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string }[]>([]);
+    const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string; has_key_envelope: boolean }[]>([]);
     const [credentialsLoading, setCredentialsLoading] = useState(true);
+    const [enablingCredentialId, setEnablingCredentialId] = useState<string | null>(null);
     const [unlinkCredentialId, setUnlinkCredentialId] = useState<string | null>(null);
     const [renameCredential, setRenameCredential] = useState<{ credential_id: string; display_name: string } | null>(null);
     const [renameValue, setRenameValue] = useState("");
@@ -457,6 +325,24 @@ export default function SettingsPage() {
             setRegistering(false);
         }
     }, [registerPasskey, t]);
+
+    const handleEnablePasskeyUnlock = useCallback(async (credentialId: string) => {
+        setEnablingCredentialId(credentialId);
+        setStatus(null);
+        try {
+            await enablePasskeyUnlock(credentialId);
+            setStatus({ type: "success", message: t("settings.passkey.unlock_enabled_success") });
+            const data = await api.passkeyListCredentials();
+            setPasskeyCredentials(data.credentials);
+        } catch (err) {
+            setStatus({
+                type: "error",
+                message: err instanceof Error ? err.message : t("settings.passkey.unlock_enabled_error"),
+            });
+        } finally {
+            setEnablingCredentialId(null);
+        }
+    }, [enablePasskeyUnlock, t]);
 
     const handleUnlinkPasskey = useCallback(async () => {
         if (!unlinkCredentialId) return;
@@ -585,6 +471,9 @@ export default function SettingsPage() {
                         <p className="text-white/60 text-sm leading-relaxed">
                             {t("settings.passkey.description")}
                         </p>
+                        <p className="text-white/40 text-xs leading-relaxed">
+                            {t("settings.passkey.unlock_hint")}
+                        </p>
 
                         {credentialsLoading ? (
                             <div className="flex items-center justify-center py-4">
@@ -599,10 +488,34 @@ export default function SettingsPage() {
                                             <Fingerprint className="h-4 w-4 text-cyan-400 flex-shrink-0" />
                                             <div className="min-w-0">
                                                 <p className="text-sm text-white font-medium truncate">{cred.display_name}</p>
-                                                <p className="text-xs text-white/40">{t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}</p>
+                                                <p className="text-xs text-white/40">
+                                                    {t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}
+                                                    {" · "}
+                                                    <span
+                                                        data-testid={`settings-passkey-unlock-status-${cred.credential_id}`}
+                                                        className={cred.has_key_envelope ? "text-emerald-300" : "text-white/40"}
+                                                    >
+                                                        {cred.has_key_envelope ? t("settings.passkey.unlock_enabled") : t("settings.passkey.unlock_disabled")}
+                                                    </span>
+                                                </p>
                                             </div>
                                         </div>
                                         <div className="flex items-center gap-1 flex-shrink-0">
+                                            {!cred.has_key_envelope && state.stage === "authenticated" && state.masterKey !== null && (
+                                                <button
+                                                    onClick={() => handleEnablePasskeyUnlock(cred.credential_id)}
+                                                    data-testid={`settings-passkey-enable-unlock-button-${cred.credential_id}`}
+                                                    className="p-2 rounded-lg text-zinc-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors disabled:opacity-50"
+                                                    title={t("settings.passkey.enable_unlock")}
+                                                    disabled={enablingCredentialId === cred.credential_id}
+                                                >
+                                                    {enablingCredentialId === cred.credential_id ? (
+                                                        <span className="block h-4 w-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
+                                                    ) : (
+                                                        <KeyRound className="h-4 w-4" />
+                                                    )}
+                                                </button>
+                                            )}
                                             <button
                                                 onClick={() => { setRenameCredential({ credential_id: cred.credential_id, display_name: cred.display_name }); setRenameValue(cred.display_name); }}
                                                 data-testid={`settings-passkey-rename-button-${cred.credential_id}`}
@@ -744,9 +657,14 @@ export default function SettingsPage() {
                     )}
                 </div>
 
+                {/* Recovery Passphrase Card */}
+                {state.stage === "authenticated" && state.masterKey && (
+                    <RecoveryPassphraseCard />
+                )}
+
                 {/* Change Master Key Card */}
                 {state.stage === "authenticated" && state.masterKey && (
-                    <ChangeMasterKeyCard masterKey={state.masterKey} t={t} onStatus={setStatus} onLogout={logout} />
+                    <ChangeMasterKeyCard masterKey={state.masterKey} ownerUserId={state.userId} t={t} onStatus={setStatus} onLogout={logout} />
                 )}
 
                 {/* Login History Card */}

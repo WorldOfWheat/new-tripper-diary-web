@@ -54,7 +54,8 @@ pnpm dev
 | 變數                   | 必填 | 預設                    | 說明                              |
 | ---------------------- | ---- | ----------------------- | --------------------------------- |
 | `NEXT_PUBLIC_API_URL`  | 是   | `http://localhost:8000` | 後端 API 位址                     |
-| `API_URL`              | 否   | —                       | 執行期覆寫（Docker/k8s 建議使用） |
+| `API_URL`              | 否   | —                       | 執行期覆寫（Docker/k8s 建議使用）；build 時也進入 CSP |
+| `S3_PUBLIC_ORIGIN`     | 否   | —                       | build 時加入 CSP `connect-src` 的 S3/MinIO origin |
 | `NEXT_PUBLIC_APP_URL`  | 否   | `http://localhost:3000` | 應用程式基底網址                  |
 | `NEXT_PUBLIC_GIT_HASH` | 否   | git short hash          | 顯示於介面的版本標記              |
 

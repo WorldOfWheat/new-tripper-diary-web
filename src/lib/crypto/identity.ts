@@ -1,6 +1,11 @@
 import sodium from 'libsodium-wrappers-sumo';
 import { CipherEnvelope, KeyPair } from './types';
 import { fromBase64, fromString, ready, toBase64, toString } from './utils';
+import {
+  AAD_ENVELOPE_VERSION,
+  envelopeAadForDecrypt,
+  isAadEnvelope,
+} from './aad';
 
 export interface CryptoIdentity {
   signingKey: KeyPair;       // Ed25519
@@ -16,6 +21,27 @@ export interface IdentityPrivateKeyBundle {
   agreement_private_key_b64: string; // X25519 secret key (32 bytes)
 }
 
+/** Raised when the decrypted identity payload is not a valid bundle (e.g. the legacy raw-key format). */
+export class InvalidIdentityBundleError extends Error {}
+
+function parseIdentityBundle(plaintext: Uint8Array): IdentityPrivateKeyBundle {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(toString(plaintext));
+  } catch {
+    throw new InvalidIdentityBundleError('Invalid identity private key bundle.');
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    !(parsed as Partial<IdentityPrivateKeyBundle>).signing_private_key_b64 ||
+    !(parsed as Partial<IdentityPrivateKeyBundle>).agreement_private_key_b64
+  ) {
+    throw new InvalidIdentityBundleError('Invalid identity private key bundle.');
+  }
+  return parsed as IdentityPrivateKeyBundle;
+}
+
 /**
  * Wraps the full identity private key bundle (Ed25519 signing + X25519 agreement)
  * using the Master Key. The public keys are stored in plaintext on the server.
@@ -23,28 +49,26 @@ export interface IdentityPrivateKeyBundle {
 export const wrapIdentityPrivateKeys = async (
   masterKey: Uint8Array,
   identity: CryptoIdentity,
+  expectedAad: Uint8Array,
 ): Promise<CipherEnvelope> => {
   const bundle: IdentityPrivateKeyBundle = {
     signing_private_key_b64: toBase64(identity.signingKey.privateKey),
     agreement_private_key_b64: toBase64(identity.keyAgreementKey.privateKey),
   };
-  return encryptPrivateKey(masterKey, fromString(JSON.stringify(bundle)));
+  return encryptPrivateKey(masterKey, fromString(JSON.stringify(bundle)), expectedAad);
 };
 
 /**
  * Unwraps the identity private key bundle using the Master Key.
- * Throws if the Master Key is wrong or the data is corrupted.
+ * Throws if the Master Key is wrong, AAD does not match, or the data is corrupted.
  */
 export const unwrapIdentityPrivateKeys = async (
   masterKey: Uint8Array,
-  envelope: CipherEnvelope
+  envelope: CipherEnvelope,
+  expectedAad: Uint8Array,
 ): Promise<IdentityPrivateKeyBundle> => {
-  const plaintext = await decryptPrivateKey(masterKey, envelope);
-  const parsed = JSON.parse(toString(plaintext)) as IdentityPrivateKeyBundle;
-  if (!parsed.signing_private_key_b64 || !parsed.agreement_private_key_b64) {
-    throw new Error('Invalid identity private key bundle.');
-  }
-  return parsed;
+  const plaintext = await decryptPrivateKey(masterKey, envelope, expectedAad);
+  return parseIdentityBundle(plaintext);
 };
 
 /**
@@ -113,14 +137,19 @@ export const deriveLegacyIdentityKeys = async (masterKey: Uint8Array): Promise<C
  */
 export const resolveIdentityFromWrapped = async (
   masterKey: Uint8Array,
-  envelope: CipherEnvelope
+  envelope: CipherEnvelope,
+  expectedAad: Uint8Array,
 ): Promise<CryptoIdentity> => {
   try {
-    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope);
+    const bundle = await unwrapIdentityPrivateKeys(masterKey, envelope, expectedAad);
     return await restoreIdentityFromBundle(bundle);
-  } catch {
-    // Legacy format: reconstruct the deterministically derived identity.
-    return await deriveLegacyIdentityKeys(masterKey);
+  } catch (err) {
+    // Only the legacy v1 raw-key payload falls back to derived keys. A failed
+    // AEAD/AAD check or a tampered v2 envelope must not silently downgrade.
+    if (err instanceof InvalidIdentityBundleError && !isAadEnvelope(envelope)) {
+      return await deriveLegacyIdentityKeys(masterKey);
+    }
+    throw err;
   }
 };
 
@@ -152,7 +181,11 @@ export const generateIdentityKeys = async (): Promise<CryptoIdentity> => {
  * Encrypts a private key using the Master Key.
  * We use XChaCha20-Poly1305 which is an authenticated encryption cipher (AEAD).
  */
-export const encryptPrivateKey = async (masterKey: Uint8Array, privateKey: Uint8Array): Promise<CipherEnvelope> => {
+export const encryptPrivateKey = async (
+  masterKey: Uint8Array,
+  privateKey: Uint8Array,
+  aad: Uint8Array,
+): Promise<CipherEnvelope> => {
   await ready();
 
   // XChaCha20-Poly1305 requires a 24-byte nonce
@@ -160,7 +193,7 @@ export const encryptPrivateKey = async (masterKey: Uint8Array, privateKey: Uint8
 
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
     privateKey,
-    null, // No additional data (aad)
+    aad,
     null, // No secret nonce
     nonce,
     masterKey
@@ -170,14 +203,19 @@ export const encryptPrivateKey = async (masterKey: Uint8Array, privateKey: Uint8
     ciphertext_b64: toBase64(ciphertext),
     alg: 'XChaCha20-Poly1305',
     nonce_b64: toBase64(nonce),
-    version: 1,
+    aad_b64: toBase64(aad),
+    version: AAD_ENVELOPE_VERSION,
   };
 };
 
 /**
  * Decrypts a private key using the Master Key.
  */
-export const decryptPrivateKey = async (masterKey: Uint8Array, envelope: CipherEnvelope): Promise<Uint8Array> => {
+export const decryptPrivateKey = async (
+  masterKey: Uint8Array,
+  envelope: CipherEnvelope,
+  expectedAad: Uint8Array,
+): Promise<Uint8Array> => {
   await ready();
 
   if (envelope.alg !== 'XChaCha20-Poly1305') {
@@ -186,12 +224,13 @@ export const decryptPrivateKey = async (masterKey: Uint8Array, envelope: CipherE
 
   const ciphertext = fromBase64(envelope.ciphertext_b64);
   const nonce = fromBase64(envelope.nonce_b64);
+  const aad = envelopeAadForDecrypt(envelope, expectedAad);
 
   try {
     const decrypted = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(
       null, // nsec
       ciphertext,
-      null, // aad
+      aad,
       nonce,
       masterKey
     );

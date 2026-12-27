@@ -26,6 +26,8 @@ master password
    │ Argon2id (salt + opslimit + memlimit, stored as kdf_params)
    ▼
 Master Key (32 bytes, never sent to server)
+   ├── 由 Argon2id(password) KEK 解鎖（原本的密碼路徑）
+   ├── 由 Passkey PRF → KEK 解鎖（每把 passkey 各自一份 envelope，選用）
    ├── wraps Ed25519 signing private key      ┐
    ├── wraps X25519 agreement private key     ┘ identity bundle
    │
@@ -40,6 +42,29 @@ Master Key 在 session 期間留在記憶體，並以 hex 快取在 IndexedDB 30
 （`MASTER_KEY_EXPIRY_MS`）。JWT/refresh token **不**放在 JS 可讀的儲存空間——它們是
 httpOnly cookie。
 
+## AAD 綁定
+
+新信封使用 `version: 2` 並攜帶 `aad_b64`；舊的 `version: 1` 信封仍可在無 AAD 下
+解密。AAD 由 `src/lib/crypto/aad.ts` 以
+`"tripper-aad-v1" || lengthPrefixed(purpose) || lengthPrefixed(field)...` 建構，
+只包含不可變的公開識別資料（不放標題、標籤等可變中介資料）。
+
+| Purpose | 綁定欄位 | 防止 |
+| ---- | ---- | ---- |
+| `entry-key` | owner、text object id、依序的 image object ids | 把包裝後的 entry key 搬到別的日記/物件集合 |
+| `entry-manifest` | owner、text object id、依序的 image object ids | manifest 指向不同的物件集合 |
+| `entry-payload` | owner、object id、kind（`text_json` / `image`） | 交換文字/圖片密文或重排圖片 |
+| `identity-bundle` | owner、identity version、兩把公鑰 | 混搭不同版本的身分 bundle 或公鑰 |
+| `friend-secret` | owner、friend user id | 把包裝後的共享密鑰搬到另一位好友 |
+| `pending-handshake-key` | owner、friend request id、recipient | 把 pending 臨時金鑰搬到另一個邀請 |
+| `share-entry-key` | sender、recipient、entry id | 把分享金鑰複製到別的日記或收件者 |
+| `handshake-v3-greeting` | 交握 context、雙方的臨時金鑰 | greeting 的 context 綁定（transcript 簽章已涵蓋） |
+| `passkey-kek` | 擁有者 user id、credential id | 由 PRF 輸出推導 passkey KEK 的領域分隔 |
+| `passkey-master-key` | 擁有者 user id、credential id、envelope version | 把 passkey 包裝的 Master Key 搬到其他使用者／憑證／版本 |
+
+解密端一律以可信上下文重建**預期** AAD 傳給 libsodium，不把 `envelope.aad_b64`
+當作信任來源。v2 身分信封的 AAD 驗證失敗會直接拋錯，不會默默退回 legacy 衍生金鑰。
+
 ## Master Key 設定與驗證
 
 `setupMasterKey(password)`：
@@ -53,8 +78,62 @@ httpOnly cookie。
 （`signChallenge`），伺服器再以儲存的 verifier 驗簽。Master Key 本身從不離開裝置。
 
 變更 master password 會觸發 **re-key**：用戶端以新的 Master Key 重新包裝身分私鑰
-bundle、日記 entry key 與每位好友的共享密鑰，並在一次 `/me/re-key` 請求中上傳。
-伺服器會原子性地替換所有包裝後的 blob。專案已不再有 prekey 私鑰需要重新包裝。
+bundle、日記 entry key、每位好友的共享密鑰，以及尚未完成的 pending-handshake 金鑰，
+並保留各自的 context AAD，於一次 `/me/re-key` 請求中上傳。伺服器會原子性地替換所有
+包裝後的 blob。由於 passkey envelope 包裝的是**舊** Master Key，伺服器會在 re-key
+時刪除所有 passkey envelope；之後需在設定頁為每把 passkey 重新啟用快速解鎖。
+
+## Passkey PRF 解鎖
+
+Passkey 認證本身只取代 OAuth 作為「登入」因素，不會產生金鑰。若要讓 passkey 解鎖
+Master Key，用戶端使用 WebAuthn 的 **PRF extension**（`prf`，CTAP2 `hmac-secret`）。
+
+- 註冊時 options 會宣告 `extensions: { prf: {} }`；登入與啟用解鎖的 assertion 會帶
+  `prf.eval.first = SHA-256("tripper-passkey-mk-wrap-v1")`（`getPasskeyPrfSalt()`）。
+- 當認證器支援 PRF 且 Master Key 已解鎖時，用戶端取得 32 bytes PRF 輸出（create
+  回應若已含結果就直接使用，否則再進行一次 assertion），推導 KEK：
+  `BLAKE2b-256(prfOutput || canonicalAad("passkey-kek", ownerUserId, credentialId))`。
+- 以 XChaCha20-Poly1305 包裝 Master Key，產生 `version: 2` envelope，AAD 為
+  `("passkey-master-key", ownerUserId, credentialId, version)`，上傳到
+  `PUT /auth/passkey/credentials/{credential_id}/envelope`。
+- Passkey 登入時 assertion 會回傳 PRF 輸出；`/auth/passkey/login/complete` 會回傳
+  該 credential 的 envelope；用戶端推導 KEK、解開 Master Key，並用一般的
+  challenge/verify 端點向 verifier 確認後才進入 `authenticated`。若 PRF 不支援、
+  沒有 envelope 或解開失敗，則退回 `/auth/master-key` 輸入主密碼。
+
+安全性質與限制：
+
+- PRF 輸出與 KEK 永遠不離開瀏覽器，也不會送到 API；用戶端在序列化 credential 前
+  會清空 `clientExtensionResults`。
+- 每個 passkey credential 各存一份 envelope；新增或刪除 passkey 只影響自己那份。
+  既有 passkey 可在 Master Key 解鎖時從設定頁啟用快速解鎖。
+- 不支援 PRF 的 passkey 仍可登入，只是無法跳過主密碼。同步的平台 passkey 可能在
+  其他裝置產生相同 PRF 輸出，但支援度依瀏覽器與認證器而異，需實測。
+- 伺服器無法驗證 PRF 輸出的真實性（它是 client extension result）。這符合既有 E2EE
+  模型（本來就信任前端提供的 JS）；envelope 的 AAD 仍把密文綁定到 user + credential。
+- 若遺失所有 passkey 且忘記 Master Password，日記仍無法復原；請保留密碼或設定
+  多把 passkey 作為復原路徑。
+
+## 復原通行碼
+
+可選的復原通行碼會包裝**同一把** Master Key，讓忘記主密碼時仍可取回日記；它不會
+取代或衍生 Master Key。
+
+- 設定頁會產生 140-bit 通行碼
+  （`XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX`，類 Crockford 字母表）並只顯示一次。
+  用戶端以獨立 salt + 參數的 Argon2id 推導 KEK，再用 XChaCha20-Poly1305 包裝
+  Master Key，產生 `version: 2` envelope，AAD 為
+  `("recovery-master-key", ownerUserId, version)`。
+- 伺服器只在 `recovery_key_envelopes` 儲存 envelope 與 KDF 參數，透過
+  `PUT /me/recovery-key` 更新。因 envelope 等同密碼，通行碼採高熵產生而非自選；
+  `PUT`/`DELETE` 需附上新的 master-key challenge proof，避免只有登入 session
+  就能覆寫復原路徑。
+- 在主密鑰畫面點「忘記主密碼？使用復原通行碼」後，會呼叫
+  `GET /me/recovery-key`、推導 KEK、解開 Master Key，並以既有 verifier 驗證；
+  接著在一次 `/me/re-key` 中改成新的主密碼，同時以同一組復原通行碼重新包裝新
+  Master Key（`new_recovery_key`）。
+- 一般更改主密碼不會帶 `new_recovery_key`，伺服器會在 re-key 時刪除舊的復原
+  envelope；之後需重新設定復原通行碼。
 
 ## 密碼身分
 
@@ -63,7 +142,7 @@ bundle、日記 entry key 與每位好友的共享密鑰，並在一次 `/me/re-
 - **Ed25519** 簽章金鑰對（身分認證），以及
 - **X25519** 協議金鑰對（DH）。
 
-`wrapIdentityPrivateKeys(masterKey, identity)` 序列化：
+`wrapIdentityPrivateKeys(masterKey, identity, aad)` 序列化：
 
 ```json
 {
@@ -154,12 +233,13 @@ shared secret 加密的 greeting，發起方解密成功才代表雙方推導出
 
 ### Pending 交握恢復
 
-發起方的臨時私鑰 `EK_A` 會先以 Master Key 包裝才寫入本機，同一份包裝信封也會
-隨 `POST /friends/requests` 上傳。伺服器在 `pending_handshake_keys` 保留 30 天，
-新裝置可透過 `GET /friends/requests/outgoing` 找到未完成的邀請、取得包裝金鑰、
-用 Master Key 解開後完成交握。在此功能之前建立的本機 pending 交握，會用
-`PUT /friends/requests/{id}/ephemeral-key` 補上包裝金鑰，成功後才移除本機明文。
-完成交握、對方拒絕、移除朋友或 TTL 到期時會刪除；伺服器從未取得明文 `EK_A`。
+發起方會先建立好友邀請，接著以 Master Key 包裝臨時私鑰 `EK_A`（AAD 綁定 request id
+與收件者），再透過 `PUT /friends/requests/{id}/ephemeral-key` 上傳同一份包裝信封，並
+寫入本機。伺服器在 `pending_handshake_keys` 保留 30 天，新裝置可透過
+`GET /friends/requests/outgoing` 找到未完成的邀請、取得包裝金鑰、用 Master Key 解開
+後完成交握。舊版留下的本機 pending 列會在下次載入時以相同的 request 綁定 AAD 重新
+包裝並上傳，成功後才移除本機明文。完成交握、對方拒絕、移除朋友或 TTL 到期時會
+刪除；伺服器從未取得明文 `EK_A`。
 
 推導出的 shared secret 也遵循同一原則：`storeSharedSecret()` 會先上傳 Master Key
 包裝版，成功後才寫入本機 cache。若上傳失敗，不會建立本機副本，也不會把交握標記為
@@ -220,13 +300,14 @@ firstSeenAt, lastSeenAt, verifiedAt
 ## 日記加密
 
 - `generateEntryKey()` — 32 個隨機位元組。
-- `wrapEntryKey(masterKey, entryKey)` / `unwrapEntryKey(...)` — 以 Master Key 包裝的
-  XChaCha20-Poly1305 信封。
-- payload（文字與圖片）以 entry key 加密。包裝後的 **payload manifest** 將物件 id
-  綁定到 entry key；日記列同時以明文儲存文字/圖片物件 id，讓伺服器能授權並 presign
-  下載。物件*內容*仍是密文。
-- 每個信封都帶 `alg`、`nonce_b64`、選用 `aad_b64` 與 `version`；解密會拒絕不支援的
-  演算法與驗證失敗。
+- `wrapEntryKey(masterKey, entryKey, aad)` / `unwrapEntryKey(...)` — 以 Master Key
+  包裝的 XChaCha20-Poly1305 信封，AAD 綁定 owner 與依序的物件 id。
+- payload（文字與圖片）以 entry key 加密，AAD 綁定 `(owner, object_id, kind)`。
+  包裝後的 **payload manifest** 將物件 id 綁定到 entry key；日記列同時以明文儲存
+  文字/圖片物件 id，讓伺服器能授權並 presign 下載。物件*內容*仍是密文。
+- 每個信封都帶 `alg`、`nonce_b64`、`aad_b64` 與 `version`；新信封使用 `version: 2`
+  （AAD 綁定），舊 `version: 1` 信封以無 AAD 解密。解密會拒絕不支援的演算法與驗證
+  失敗。
 
 ## 標籤與本機全文搜尋
 
@@ -244,23 +325,27 @@ firstSeenAt, lastSeenAt, verifiedAt
 
 ## 與朋友分享日記
 
-`encryptEntryKeyForFriend(sharedSecret, entryKey)` 以朋友的共享密鑰包裝 entry key；
-結果張貼到 `/shares` 並存為 `Share`。收件者透過 `/entries/share-key/{id}` 取得，並
-用相同的共享密鑰解開。收件者接著可透過 `/objects/presign-download` 下載並解密物件。
+`encryptEntryKeyForFriend(fromUserId, toUserId, entryId, entryKey, masterKey?)` 會載入
+好友的共享密鑰，並以綁定 sender、recipient、entry id 的 `share-entry-key` AAD 包裝
+entry key；結果張貼到 `/shares` 並存為 `Share`。收件者透過 `/entries/share-key/{id}`
+取得，並用相同的共享密鑰與預期 AAD 解開，接著可透過 `/objects/presign-download` 下載
+並解密物件。
 
 限制：若 `friends` 可見性的日記**沒有** `Share` 紀錄，伺服器只有擁有者以 Master Key
 包裝的副本，無法為朋友重新包裝。接收者會得到 404。
 
 ## 資料救援、匯出與刪除
 
-- **Master Password 無法復原。** Master Key 由密碼衍生且從未存到伺服器；若密碼與
-  所有已解鎖裝置都遺失，加密日記將無法取回。
+- **沒有復原路徑時 Master Password 無法復原。** Master Key 由密碼衍生且從未存到
+  伺服器；若忘記密碼且未設定復原通行碼、也沒有支援 PRF 的 passkey，加密日記將
+  無法取回。
 - **匯出為明文。** `exportArchive.ts` 產生的 ZIP 是在裝置上解密後的內容，已離開
   E2EE 邊界；請視為敏感資料，不要上傳到共享儲存。
 - **刪除。** 刪除日記會移除伺服器上的中介資料與物件，但本機匯出、瀏覽器下載或
   營運備份中的副本不會自動消失。
 - **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle 與朋友共享密鑰可從
-  伺服器還原，不依賴原本的 IndexedDB。
+  伺服器還原，不依賴原本的 IndexedDB。若 passkey 支援 PRF 且已有包裝的 Master Key
+  envelope，也可用 passkey 登入直接解鎖 Master Key，不必輸入主密碼。
 
 ## 已知限制
 
@@ -280,6 +365,9 @@ firstSeenAt, lastSeenAt, verifiedAt
   後續明文；沒有 ratchet 可恢復。
 - **既有交握不再相容。** `handshake-v1` / `handshake-v2` 已移除；升級前建立的
   pending 邀請需要重新送出。
+- **Passkey PRF 解鎖是選用且取決於認證器。** 只有實作 WebAuthn PRF extension 的
+  認證器能推導解鎖金鑰。變更 Master Password（re-key）會更換 Master Key 並清除
+  passkey envelope，之後需為每把 passkey 重新啟用快速解鎖。
 
 ## 威脅模型
 
@@ -292,6 +380,7 @@ firstSeenAt, lastSeenAt, verifiedAt
 | 重放/竄改交握 | 完整 transcript 簽章（身分 + 雙方臨時金鑰 + payload）+ AEAD 認證 |
 | 清除本機儲存 / 換裝置 | 包裝後的身分 bundle 與朋友密鑰可從伺服器還原 |
 | 竊取已登入的瀏覽器 | 僅限於記憶體中的 Master Key 生命週期；此情境未防禦——請依賴裝置安全與登出 |
+| 同時竊取 passkey envelope 與伺服器資料 | envelope 以 PRF 推導的 KEK 做 AEAD 加密；沒有認證器產生的 PRF 輸出無法解開 Master Key |
 | 對應用注入腳本（XSS） | 正式環境 CSP 移除 `unsafe-eval`，但解鎖期間 Master Key 仍可被讀取；需注意依賴與輸出安全 |
 | 入侵前端部署 | 可提供惡意 JS；E2EE 無法防禦惡意 client。請固定 image、審查變更並使用 release 完整性控制 |
 

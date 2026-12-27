@@ -14,6 +14,7 @@ import { api, computeSha256Base64 } from "@/lib/api";
 import { secureStorage } from "@/lib/storage";
 import type { CipherEnvelope } from "@/lib/crypto/types";
 import { generateEntryKey, wrapEntryKey, encryptEntryPayload } from "@/lib/crypto/entries";
+import { entryKeyAad, entryManifestAad, entryPayloadAad } from "@/lib/crypto/aad";
 
 const DRAFT_KEY = "tripper_diary_draft";
 const FALLBACK_KEY_STORAGE = "tripper_fallback_master_key";
@@ -71,17 +72,19 @@ async function getFallbackMasterKey(): Promise<Uint8Array> {
 async function encryptPayloadWithKey(
     entryKey: Uint8Array,
     payload: Uint8Array,
+    aad: Uint8Array,
 ): Promise<CipherEnvelope> {
-    return await encryptEntryPayload(entryKey, payload);
+    return await encryptEntryPayload(entryKey, payload, aad);
 }
 
 /** Generates a single entry key and wraps it with the given master/fallback key, returns both */
 async function createEntryKey(
     masterKey: Uint8Array | null,
+    aad: Uint8Array,
 ): Promise<{ entryKey: Uint8Array; entryKeyWrapped: CipherEnvelope }> {
     const entryKey = await generateEntryKey();
     const effectiveKey = masterKey ?? await getFallbackMasterKey();
-    const entryKeyWrapped = await wrapEntryKey(effectiveKey, entryKey);
+    const entryKeyWrapped = await wrapEntryKey(effectiveKey, entryKey, aad);
     return { entryKey, entryKeyWrapped };
 }
 
@@ -161,6 +164,7 @@ function EditorContent() {
 
     // Load existing entry for editing
     const masterKey = state.stage === "authenticated" ? state.masterKey : null;
+    const currentUserId = state.stage === "authenticated" ? state.userId : null;
     useEffect(() => {
         if (!editId || state.stage !== "authenticated") return;
         const loadEntry = async () => {
@@ -180,31 +184,47 @@ function EditorContent() {
 
                     const { unwrapEntryKey, decryptEntryPayload } = await import("@/lib/crypto/entries");
                     try {
-                        const entryKey = await unwrapEntryKey(masterKey!, entry.entry_key_wrapped_by_master as CipherEnvelope);
-                        const manifestDecrypted = await decryptEntryPayload(entryKey, entry.payload_manifest_cipher as CipherEnvelope);
+                        const ownerId = entry.owner?.user_id || entry.user_id || currentUserId;
+                        if (!ownerId) {
+                            throw new Error("Entry has no owner information");
+                        }
+                        const textObjectId = entry.payload_objects.text_object_id;
+                        const imageObjectIds = entry.payload_objects.image_object_ids;
+                        const entryAad = entryKeyAad(ownerId, textObjectId, imageObjectIds);
+                        const manifestAad = entryManifestAad(ownerId, textObjectId, imageObjectIds);
+                        const entryKey = await unwrapEntryKey(masterKey!, entry.entry_key_wrapped_by_master as CipherEnvelope, entryAad);
+                        const manifestDecrypted = await decryptEntryPayload(entryKey, entry.payload_manifest_cipher as CipherEnvelope, manifestAad);
                         const manifest = JSON.parse(new TextDecoder().decode(manifestDecrypted));
-                        const textObjectId: string = manifest.text_object_id;
+                        const manifestTextObjectId: string = manifest.text_object_id;
 
-                        const downloadRes = await api.presignDownload([textObjectId]);
+                        const downloadRes = await api.presignDownload([manifestTextObjectId]);
                         if (downloadRes.downloads.length > 0) {
                             const textResp = await fetch(downloadRes.downloads[0].download_url);
                             if (textResp.ok) {
                                 const textCipherEnvelope: CipherEnvelope = await textResp.json();
-                                const textDecrypted = await decryptEntryPayload(entryKey, textCipherEnvelope);
+                                const textDecrypted = await decryptEntryPayload(
+                                    entryKey,
+                                    textCipherEnvelope,
+                                    entryPayloadAad(ownerId, manifestTextObjectId, "text_json"),
+                                );
                                 setContent(new TextDecoder().decode(textDecrypted));
                             }
                         }
 
                         // Load image thumbnails — skip adding to File[] since we can't re-upload them
-                        if (entry.payload_objects?.image_object_ids?.length) {
+                        if (imageObjectIds.length > 0) {
                             try {
-                                const imgDownloadRes = await api.presignDownload(entry.payload_objects.image_object_ids);
+                                const imgDownloadRes = await api.presignDownload(imageObjectIds);
                                 const urls: string[] = [];
                                 for (const download of imgDownloadRes.downloads) {
                                     const imgResp = await fetch(download.download_url);
                                     if (imgResp.ok) {
                                         const imgCipherEnvelope: CipherEnvelope = await imgResp.json();
-                                        const imgDecrypted = await decryptEntryPayload(entryKey, imgCipherEnvelope);
+                                        const imgDecrypted = await decryptEntryPayload(
+                                            entryKey,
+                                            imgCipherEnvelope,
+                                            entryPayloadAad(ownerId, download.object_id, "image"),
+                                        );
                                         const blob = new Blob([imgDecrypted as unknown as ArrayBuffer], { type: "image/png" });
                                         urls.push(URL.createObjectURL(blob));
                                     }
@@ -226,7 +246,7 @@ function EditorContent() {
             }
         };
         loadEntry();
-    }, [editId, state.stage, masterKey]);
+    }, [editId, state.stage, currentUserId, masterKey]);
 
     // Auto-save draft to localStorage on changes (disabled while saving)
     useEffect(() => {
@@ -306,7 +326,9 @@ function EditorContent() {
     const handleSave = useCallback(async () => {
         if (!title.trim() && !content.trim()) return;
 
-        const masterKey = state.stage === "authenticated" ? state.masterKey : null;
+        if (state.stage !== "authenticated") return;
+        const masterKey = state.masterKey;
+        const ownerId = state.userId;
         const isPublic = visibility === "public";
 
         setSaving(true);
@@ -357,7 +379,7 @@ function EditorContent() {
             let entryKey: Uint8Array | null = null;
             let entryKeyWrapped: CipherEnvelope | undefined;
             let manifestCipher: CipherEnvelope | undefined;
-            const imageObjectIds: string[] = [];
+            const imageObjectIds: string[] = imagePresigned.map((obj) => obj.object_id);
 
             if (isPublic) {
                 // Public entry: upload content as plain JSON (no encryption)
@@ -366,21 +388,28 @@ function EditorContent() {
 
                 for (let i = 0; i < images.length; i++) {
                     await uploadFileToS3(imagePresigned[i], imageBytesList[i]);
-                    imageObjectIds.push(imagePresigned[i].object_id);
                 }
             } else {
                 // Private/Friends entry: encrypt everything
-                const keyResult = await createEntryKey(masterKey);
+                const entryAad = entryKeyAad(ownerId, textPresigned.object_id, imageObjectIds);
+                const keyResult = await createEntryKey(masterKey, entryAad);
                 entryKey = keyResult.entryKey;
                 entryKeyWrapped = keyResult.entryKeyWrapped;
 
-                const textCipher = await encryptPayloadWithKey(entryKey, textBytes);
+                const textCipher = await encryptPayloadWithKey(
+                    entryKey,
+                    textBytes,
+                    entryPayloadAad(ownerId, textPresigned.object_id, "text_json"),
+                );
                 await uploadPresignedObject(textPresigned, encodeUtf8(JSON.stringify(textCipher satisfies CipherEnvelope)));
 
                 for (let i = 0; i < images.length; i++) {
-                    const imgCipher = await encryptPayloadWithKey(entryKey, imageBytesList[i]);
+                    const imgCipher = await encryptPayloadWithKey(
+                        entryKey,
+                        imageBytesList[i],
+                        entryPayloadAad(ownerId, imagePresigned[i].object_id, "image"),
+                    );
                     await uploadFileToS3(imagePresigned[i], encodeUtf8(JSON.stringify(imgCipher satisfies CipherEnvelope)));
-                    imageObjectIds.push(imagePresigned[i].object_id);
                 }
 
                 const manifestPayload = encodeUtf8(JSON.stringify({
@@ -389,7 +418,11 @@ function EditorContent() {
                     content_type: "text/plain",
                     version: 1,
                 }));
-                manifestCipher = await encryptPayloadWithKey(entryKey, manifestPayload);
+                manifestCipher = await encryptPayloadWithKey(
+                    entryKey,
+                    manifestPayload,
+                    entryManifestAad(ownerId, textPresigned.object_id, imageObjectIds),
+                );
             }
 
             // 3. Commit uploaded objects
@@ -458,7 +491,13 @@ function EditorContent() {
                     for (const friend of friends) {
                         try {
                             const { encryptEntryKeyForFriend } = await import("@/lib/crypto/friends");
-                            const wrappedForFriend = await encryptEntryKeyForFriend(friend.user.user_id, ek);
+                            const wrappedForFriend = await encryptEntryKeyForFriend(
+                                ownerId,
+                                friend.user.user_id,
+                                createdEntryId,
+                                ek,
+                                masterKey ?? undefined,
+                            );
                             if (wrappedForFriend) {
                                 await api.createShare({
                                     entry_id: createdEntryId,

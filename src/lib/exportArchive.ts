@@ -2,6 +2,7 @@ import JSZip from "jszip";
 import { api } from "./api";
 import type { CipherEnvelope } from "./crypto/types";
 import { unwrapEntryKey, decryptEntryPayload } from "./crypto/entries";
+import { entryKeyAad, entryManifestAad, entryPayloadAad } from "./crypto/aad";
 import type { ApiEntrySummary } from "./api";
 
 export interface ExportProgress {
@@ -51,6 +52,7 @@ async function fetchAllOwnEntries(): Promise<ApiEntrySummary[]> {
 export async function exportAllEntriesAsZip(
     masterKey: Uint8Array | null,
     onProgress?: OnProgress,
+    userId?: string | null,
 ): Promise<Blob> {
     // 1. Fetch ALL entry summaries via cursor-based pagination
     onProgress?.({ current: 0, total: 0, message: "Fetching entries..." });
@@ -102,18 +104,31 @@ export async function exportAllEntriesAsZip(
         let entryKey: Uint8Array | null = null;
         const isEncrypted = entry.entry_key_wrapped_by_master != null;
         const hasManifest = entry.payload_manifest_cipher != null;
+        const ownerId = entry.owner?.user_id || entry.user_id || userId || "";
+        const objects = entry.payload_objects;
+        const entryAad = ownerId
+            ? entryKeyAad(ownerId, objects.text_object_id, objects.image_object_ids)
+            : null;
+        const manifestAad = ownerId
+            ? entryManifestAad(ownerId, objects.text_object_id, objects.image_object_ids)
+            : null;
 
-        if (isEncrypted && hasManifest && masterKey) {
+        if (isEncrypted && hasManifest && masterKey && ownerId && entryAad) {
             try {
-                entryKey = await unwrapEntryKey(masterKey, entry.entry_key_wrapped_by_master as CipherEnvelope);
+                entryKey = await unwrapEntryKey(
+                    masterKey,
+                    entry.entry_key_wrapped_by_master as CipherEnvelope,
+                    entryAad,
+                );
             } catch {
                 // Master key didn't work – try friend decryption
                 try {
                     const { decryptEntryKeyFromFriend } = await import("@/lib/crypto/friends");
-                    const ownerId = entry.owner?.user_id || entry.user_id;
-                    if (ownerId) {
+                    if (ownerId && userId) {
                         entryKey = await decryptEntryKeyFromFriend(
                             ownerId,
+                            userId,
+                            entry.entry_id,
                             entry.entry_key_wrapped_by_master as CipherEnvelope,
                         );
                     }
@@ -124,11 +139,12 @@ export async function exportAllEntriesAsZip(
         }
 
         // 4. Extract / decrypt text content
-        if (entryKey && hasManifest) {
+        if (entryKey && hasManifest && ownerId && manifestAad) {
             try {
                 const manifestDecrypted = await decryptEntryPayload(
                     entryKey,
                     entry.payload_manifest_cipher as CipherEnvelope,
+                    manifestAad,
                 );
                 const manifest = JSON.parse(new TextDecoder().decode(manifestDecrypted));
                 const textObjectId: string = manifest.text_object_id;
@@ -138,7 +154,11 @@ export async function exportAllEntriesAsZip(
                     const textResp = await fetch(downloadRes.downloads[0].download_url);
                     if (textResp.ok) {
                         const textCipherEnvelope: CipherEnvelope = await textResp.json();
-                        const textDecrypted = await decryptEntryPayload(entryKey, textCipherEnvelope);
+                        const textDecrypted = await decryptEntryPayload(
+                            entryKey,
+                            textCipherEnvelope,
+                            entryPayloadAad(ownerId, textObjectId, "text_json"),
+                        );
                         const textContent = new TextDecoder().decode(textDecrypted);
                         entryFolder.file("content.txt", textContent, { unixPermissions: "644" });
                     }
@@ -177,9 +197,14 @@ export async function exportAllEntriesAsZip(
                     const imgResp = await fetch(download.download_url);
                     if (imgResp.ok) {
                         let imageBytes: Uint8Array;
-                        if (entryKey) {
+                        if (entryKey && ownerId) {
                             const imgCipherEnvelope: CipherEnvelope = await imgResp.json();
-                            const decrypted = await decryptEntryPayload(entryKey, imgCipherEnvelope);
+                            const objectId = download.object_id || imageIds[i];
+                            const decrypted = await decryptEntryPayload(
+                                entryKey,
+                                imgCipherEnvelope,
+                                entryPayloadAad(ownerId, objectId, "image"),
+                            );
                             imageBytes = new Uint8Array(decrypted);
                         } else {
                             const blob = await imgResp.blob();

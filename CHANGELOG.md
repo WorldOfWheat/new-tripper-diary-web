@@ -6,6 +6,28 @@ versioning.
 
 ## [Unreleased]
 
+### Added
+
+- **Passkey PRF Master Key unlock.** Passkeys can now skip the master password
+  on login. The client requests the WebAuthn PRF extension with a fixed salt
+  (`SHA-256("tripper-passkey-mk-wrap-v1")`), derives a per-user/per-credential
+  KEK with BLAKE2b, wraps the Master Key in an AAD-bound XChaCha20-Poly1305
+  envelope, and stores it per credential via the new passkey envelope endpoint.
+  Login unwraps and verifies the Master Key before entering `authenticated`;
+  authenticators without PRF support fall back to `/auth/master-key`.
+- Settings now shows whether each passkey is unlock-enabled and can enable quick
+  unlock for existing passkeys while the Master Key is unlocked.
+- Crypto unit tests for passkey PRF handling (`passkey.test.ts`).
+
+### Fixed
+
+- Passkey registration sends the `challenge_id` returned by
+  `/auth/passkey/register/begin` with `/register/complete`, preventing stale
+  pending challenges from failing registration.
+- `passkeyLoginComplete` no longer converts a 401 into "Session expired. Please
+  log in again."; the backend error (e.g. `Passkey not found. Please register
+  first.`) is surfaced to the login screen instead.
+
 ### Changed
 
 - **Removed prekeys.** Friend handshakes now use the interactive `handshake-v3`
@@ -55,6 +77,9 @@ versioning.
 
 ### Known limitations
 
+- Passkey quick unlock requires a PRF-capable authenticator/browser; PRF output
+  cannot be verified by the server (client extension result), and re-keying the
+  master password invalidates existing passkey envelopes until re-enabled.
 - The per-friend shared secret is long-lived and there is no Double Ratchet yet.
 - Local TOFU detects identity-key changes after first contact, but first contact
   still requires out-of-band safety-code verification, and there is no key

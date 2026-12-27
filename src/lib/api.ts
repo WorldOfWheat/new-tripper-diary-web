@@ -88,8 +88,21 @@ function extractValidationMessage(detail: unknown): string | null {
   return unique.length > 0 ? unique.join("; ") : null;
 }
 
+interface RequestConfig {
+  /**
+   * Do not treat a 401 as an expired session. Used by public login endpoints
+   * (e.g. passkey login complete) where 401 means invalid credentials, not an
+   * expired session, so the backend error is surfaced instead of being masked.
+   */
+  skipSessionExpiry?: boolean;
+}
+
 // Safe request wrapper that checks for offline states
-async function request<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T = unknown>(
+  path: string,
+  options: RequestInit = {},
+  config: RequestConfig = {},
+): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
@@ -102,7 +115,7 @@ async function request<T = unknown>(path: string, options: RequestInit = {}): Pr
       credentials: 'include',
     });
 
-    if (response.status === 401) {
+    if (response.status === 401 && !config.skipSessionExpiry) {
       redirectToLogin();
       throw new Error("Session expired. Please log in again.");
     }
@@ -190,6 +203,18 @@ export interface OAuthCallbackResponse {
   onboarding_required: boolean;
 }
 
+export interface PasskeyLoginCompleteResponse extends OAuthCallbackResponse {
+  /** Master Key envelope wrapped by this passkey's PRF-derived KEK, if set up. */
+  key_envelope?: CipherEnvelope | null;
+}
+
+export interface PasskeyCredentialSummary {
+  credential_id: string;
+  display_name: string;
+  created_at: string;
+  has_key_envelope: boolean;
+}
+
 export interface RefreshTokenRequest {
   refresh_token: string;
 }
@@ -249,6 +274,27 @@ export interface MasterKeyChangeRequest {
   old_proof_b64: string;
   new_verifier: MasterKeyVerifierUpsertRequest;
   new_private_keys_wrapped_by_master: CipherEnvelope;
+}
+
+// Recovery passphrase (Master Key envelope wrapped by Argon2id-derived KEK)
+export interface RecoveryKeyDataPayload {
+  kdf_params: KDFParams;
+  salt_b64: string;
+  envelope: CipherEnvelope;
+}
+
+export interface RecoveryKeyUpsertRequest extends RecoveryKeyDataPayload {
+  challenge_id: string;
+  proof_b64: string;
+}
+
+export interface RecoveryKeyResponse {
+  configured: boolean;
+  kdf_params?: KDFParams | null;
+  salt_b64?: string | null;
+  envelope?: CipherEnvelope | null;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 // Crypto Identity
@@ -611,6 +657,7 @@ export interface WrappedSecret {
   ciphertext_b64: string;
   alg: string;
   nonce_b64: string;
+  aad_b64?: string;
   version: number;
 }
 
@@ -664,16 +711,29 @@ export const api = {
   },
 
   /** List registered passkeys for the current user */
-  passkeyListCredentials: async (): Promise<{ credentials: { credential_id: string; display_name: string; created_at: string }[] }> => {
+  passkeyListCredentials: async (): Promise<{ credentials: PasskeyCredentialSummary[] }> => {
     return request('/auth/passkey/credentials');
   },
 
   /** Rename a passkey credential */
-  passkeyRenameCredential: async (credentialId: string, displayName: string): Promise<{ credential_id: string; display_name: string; created_at: string }> => {
+  passkeyRenameCredential: async (credentialId: string, displayName: string): Promise<PasskeyCredentialSummary> => {
     return request(`/auth/passkey/credentials/${credentialId}`, {
       method: 'PATCH',
       body: JSON.stringify({ display_name: displayName }),
     });
+  },
+
+  /** Upload a Master Key envelope wrapped by a passkey's PRF-derived KEK */
+  passkeyPutKeyEnvelope: async (credentialId: string, envelope: CipherEnvelope): Promise<{ status: string }> => {
+    return request(`/auth/passkey/credentials/${encodeURIComponent(credentialId)}/envelope`, {
+      method: 'PUT',
+      body: JSON.stringify(envelope),
+    });
+  },
+
+  /** Fetch the wrapped Master Key envelope for one of the user's passkeys */
+  passkeyGetKeyEnvelope: async (credentialId: string): Promise<CipherEnvelope> => {
+    return request(`/auth/passkey/credentials/${encodeURIComponent(credentialId)}/envelope`);
   },
 
   /** Unlink/delete a passkey credential */
@@ -683,19 +743,19 @@ export const api = {
     });
   },
 
-  /** Begin passkey registration — returns creation options for the browser */
-  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: PublicKeyCredentialCreationOptionsJSON }> => {
+  /** Begin passkey registration — returns a challenge id and creation options */
+  passkeyRegisterBegin: async (displayName?: string): Promise<{ challenge_id: string; creation_options: PublicKeyCredentialCreationOptionsJSON }> => {
     return request('/auth/passkey/register/begin', {
       method: 'POST',
       body: JSON.stringify({ display_name: displayName || 'My Passkey' }),
     });
   },
 
-  /** Complete passkey registration — send the browser's credential response */
-  passkeyRegisterComplete: async (credential: RegistrationCredentialJSON): Promise<{ status: string }> => {
+  /** Complete passkey registration — send the browser's credential response and challenge id */
+  passkeyRegisterComplete: async (credential: RegistrationCredentialJSON, challengeId?: string): Promise<{ status: string }> => {
     return request('/auth/passkey/register/complete', {
       method: 'POST',
-      body: JSON.stringify({ credential }),
+      body: JSON.stringify({ credential, ...(challengeId ? { challenge_id: challengeId } : {}) }),
     });
   },
 
@@ -707,11 +767,11 @@ export const api = {
   },
 
   /** Complete passkey login — send the browser's credential response, get JWT tokens */
-  passkeyLoginComplete: async (credential: AuthenticationCredentialJSON): Promise<OAuthCallbackResponse> => {
+  passkeyLoginComplete: async (credential: AuthenticationCredentialJSON): Promise<PasskeyLoginCompleteResponse> => {
     return request('/auth/passkey/login/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),
-    });
+    }, { skipSessionExpiry: true });
   },
 
   // ── Me ──────────────────────────────────────────────────────────────────
@@ -764,6 +824,29 @@ export const api = {
     });
   },
 
+  // ── Recovery passphrase ────────────────────────────────────────────────
+
+  /** Get the recovery-passphrase envelope (or configured=false) */
+  getRecoveryKey: async (): Promise<RecoveryKeyResponse> => {
+    return request('/me/recovery-key');
+  },
+
+  /** Store/replace the recovery-passphrase envelope (requires a fresh MK proof) */
+  putRecoveryKey: async (payload: RecoveryKeyUpsertRequest): Promise<StatusOk> => {
+    return request('/me/recovery-key', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
+
+  /** Disable the recovery passphrase (requires a fresh MK proof) */
+  deleteRecoveryKey: async (payload: { challenge_id: string; proof_b64: string }): Promise<StatusOk> => {
+    return request('/me/recovery-key', {
+      method: 'DELETE',
+      body: JSON.stringify(payload),
+    });
+  },
+
   // ── Crypto Identity ────────────────────────────────────────────────────
 
   /** Change master key (requires old challenge proof + new verifier + re-wrapped private keys) */
@@ -811,6 +894,7 @@ export const api = {
       ciphertext_b64: string;
       alg: string;
       nonce_b64: string;
+      aad_b64?: string | null;
       version: number;
     }[];
     pending_handshake_keys?: {
@@ -821,6 +905,8 @@ export const api = {
       aad_b64?: string | null;
       version: number;
     }[];
+    /** Wraps the NEW Master Key with the existing recovery passphrase. */
+    new_recovery_key?: RecoveryKeyDataPayload;
   }): Promise<StatusOk> => {
     return request('/me/re-key', {
       method: 'POST',

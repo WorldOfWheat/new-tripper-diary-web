@@ -33,6 +33,9 @@ API URL 解析順序：
 `APP_VERSION` 來自 `package.json`；`GIT_HASH` 來自 `NEXT_PUBLIC_GIT_HASH`
 或 build 時的 git checkout。兩者都顯示在 footer，可用來確認線上版本。
 
+CSP `connect-src` 會在 `next build` 時計算，因此請把 `API_URL` 與
+`S3_PUBLIC_ORIGIN` 作為 build args 傳入（`Dockerfile` 與 Compose stack 都已支援）。
+
 ## S3 bucket CORS
 
 加密物件會用 presigned URL 直接上傳/下載。Bucket 必須允許前端 origin 的
@@ -84,7 +87,10 @@ frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self';
 | Android Chrome | 111+ |
 
 應用需要 Web Crypto、IndexedDB 與 WebAssembly。Passkey 另需平台驗證器與
-secure context（HTTPS，或開發時的 `localhost`）。
+secure context（HTTPS，或開發時的 `localhost`）。若要使用 passkey 解鎖 Master
+Key，還需要支援 WebAuthn **PRF** extension 的認證器／瀏覽器；支援度依平台與安全
+金鑰而異。不支援的認證器仍可登入，只是會退回輸入主密碼（`/auth/master-key`），
+因此 PRF 是加值功能而非硬性需求。
 
 ## Release 檢查清單
 
@@ -98,6 +104,8 @@ secure context（HTTPS，或開發時的 `localhost`）。
 - [ ] S3 bucket CORS 允許正式 origin。
 - [ ] backend 的 `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN`、`CORS_ORIGINS` 相符。
 - [ ] 在真實瀏覽器完成登入 + 新增/讀取/刪除日記。
+- [ ] Passkey 登入正常；在支援 PRF 的認證器上可於設定頁啟用快速解鎖並免主密碼解鎖
+      （否則確認主密碼 fallback 正常）。
 - [ ] footer 顯示預期的 `APP_VERSION` 與 `GIT_HASH`。
 
 ## 回滾
@@ -108,7 +116,8 @@ IndexedDB 在 0.1.0 與 1.0.0 間相容，因為 client 支援舊身分格式。
 
 ## 已知限制
 
-- Master Password 遺失無法復原。
+- 忘記 Master Password 時，只有在使用者曾設定復原通行碼（或有支援 PRF 且已包裝
+  envelope 的 passkey）時才能復原；否則加密資料無法取回。
 - ZIP 匯出是明文，已離開 E2EE 邊界。
 - 友誼建立前建立、且沒有 `Share` 記錄的 friends 可見日記，朋友會得到 404。
 - 解鎖期間 Master Key 可在瀏覽器讀取，XSS 或遭入侵的部署可繞過該 session 的 E2EE。

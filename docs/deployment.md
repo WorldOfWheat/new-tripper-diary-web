@@ -97,7 +97,11 @@ crypto initialization will fail. Test with the production build, not just
 
 The app requires Web Crypto, IndexedDB, and WebAssembly. Passkeys require a
 platform authenticator and a secure context (HTTPS, or `localhost` in
-development).
+development). Passkey-based Master Key unlock additionally requires an
+authenticator/browser that supports the WebAuthn **PRF** extension; support
+varies by platform and security key. Users on unsupported authenticators just
+continue to enter their master password (the `/auth/master-key` fallback), so
+PRF is additive rather than a hard requirement.
 
 ## Release checklist
 
@@ -112,6 +116,9 @@ development).
 - [ ] Backend `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN` and `CORS_ORIGINS` match
       this deployment.
 - [ ] A login + create/read/delete entry round trip works in a real browser.
+- [ ] Passkey login works; on a PRF-capable authenticator, quick unlock can be
+      enabled in Settings and unlocks without the master password (otherwise
+      verify the master-password fallback).
 - [ ] The footer shows the expected `APP_VERSION` and `GIT_HASH`.
 
 ## Rollback

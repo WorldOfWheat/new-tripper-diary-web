@@ -87,7 +87,10 @@ frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self';
 | Android Chrome | 111+ |
 
 應用需要 Web Crypto、IndexedDB 與 WebAssembly。Passkey 另需平台驗證器與
-secure context（HTTPS，或開發時的 `localhost`）。
+secure context（HTTPS，或開發時的 `localhost`）。若要使用 passkey 解鎖 Master
+Key，還需要支援 WebAuthn **PRF** extension 的認證器／瀏覽器；支援度依平台與安全
+金鑰而異。不支援的認證器仍可登入，只是會退回輸入主密碼（`/auth/master-key`），
+因此 PRF 是加值功能而非硬性需求。
 
 ## Release 檢查清單
 
@@ -101,6 +104,8 @@ secure context（HTTPS，或開發時的 `localhost`）。
 - [ ] S3 bucket CORS 允許正式 origin。
 - [ ] backend 的 `PASSKEY_RP_ID` / `PASSKEY_RP_ORIGIN`、`CORS_ORIGINS` 相符。
 - [ ] 在真實瀏覽器完成登入 + 新增/讀取/刪除日記。
+- [ ] Passkey 登入正常；在支援 PRF 的認證器上可於設定頁啟用快速解鎖並免主密碼解鎖
+      （否則確認主密碼 fallback 正常）。
 - [ ] footer 顯示預期的 `APP_VERSION` 與 `GIT_HASH`。
 
 ## 回滾

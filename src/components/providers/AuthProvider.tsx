@@ -13,6 +13,13 @@ import {
 import { identityBundleAad, isAadEnvelope } from "@/lib/crypto/aad";
 import { toBase64 } from "@/lib/crypto/utils";
 import type { CipherEnvelope } from "@/lib/crypto/types";
+import {
+    derivePasskeyKek,
+    extractPasskeyPrfOutput,
+    passkeyPrfExtensionInput,
+    unwrapMasterKeyWithPasskey,
+    wrapMasterKeyWithPasskey,
+} from "@/lib/crypto/passkey";
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                             */
@@ -30,6 +37,7 @@ export interface AuthContextValue {
     handleOAuthCallback: (provider: string, code: string, state?: string) => Promise<void>;
     loginWithPasskey: () => Promise<void>;
     registerPasskey: () => Promise<void>;
+    enablePasskeyUnlock: (credentialId: string) => Promise<void>;
     setupMasterPassword: (password: string) => Promise<void>;
     verifyMasterPassword: (password: string) => Promise<void>;
     logout: () => void;
@@ -97,6 +105,66 @@ async function loadStoredSession(): Promise<{ jwt: string; userId: string; displ
         // corrupted data
     }
     return null;
+}
+
+function base64UrlToBytes(value: string): Uint8Array {
+    const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const binary = atob(padded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+    }
+    return bytes;
+}
+
+/**
+ * Requests a PRF evaluation for a specific credential. Some authenticators only
+ * return PRF output on assertions, not on registration. Returns null when the
+ * authenticator does not support PRF or the user cancels.
+ */
+async function requestPasskeyPrfAssertion(credentialIdBytes: Uint8Array): Promise<Uint8Array | null> {
+    try {
+        const extensions = await passkeyPrfExtensionInput();
+        const credentialId = new Uint8Array(credentialIdBytes.length);
+        credentialId.set(credentialIdBytes);
+        const assertion = await navigator.credentials.get({
+            publicKey: {
+                challenge: crypto.getRandomValues(new Uint8Array(32)),
+                allowCredentials: [{ id: credentialId, type: "public-key" }],
+                userVerification: "preferred",
+                extensions,
+            },
+        });
+        if (!assertion) return null;
+        return extractPasskeyPrfOutput(assertion as PublicKeyCredential).output;
+    } catch (err) {
+        console.warn("Passkey PRF assertion failed:", err);
+        return null;
+    }
+}
+
+/** Wraps the Master Key with a passkey PRF output and uploads the envelope. */
+async function uploadWrappedMasterKey(params: {
+    masterKey: Uint8Array;
+    userId: string;
+    credentialId: string;
+    prfOutput: Uint8Array;
+}): Promise<boolean> {
+    try {
+        const kek = await derivePasskeyKek(params.prfOutput, params.userId, params.credentialId);
+        const envelope = await wrapMasterKeyWithPasskey(
+            params.masterKey,
+            kek,
+            params.userId,
+            params.credentialId,
+        );
+        await api.passkeyPutKeyEnvelope(params.credentialId, envelope);
+        return true;
+    } catch (err) {
+        console.warn("Failed to upload passkey-wrapped master key:", err);
+        return false;
+    }
 }
 
 async function clearSession() {
@@ -458,13 +526,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // 1. Begin passkey login — get challenge from server
             const { request_options } = await api.passkeyLoginBegin();
 
-            // 2. Ask browser for passkey assertion
+            // 2. Ask browser for passkey assertion, requesting a PRF evaluation so
+            //    passkeys configured for unlock can unwrap the Master Key locally.
+            const prfExtensions = await passkeyPrfExtensionInput();
             const credential = await navigator.credentials.get({
                 publicKey: {
                     challenge: Uint8Array.from(atob(request_options.challenge), (c) => c.charCodeAt(0)),
                     rpId: request_options.rpId,
                     userVerification: request_options.userVerification,
                     timeout: request_options.timeout,
+                    extensions: prfExtensions,
                 },
             });
 
@@ -475,6 +546,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             // 3. Convert credential to JSON for the API
             const pkCred = credential as PublicKeyCredential;
             const assertion = pkCred.response as AuthenticatorAssertionResponse;
+            // Extract PRF output for local Master Key unlock, but never forward it
+            // to the server.
+            const prfOutput = extractPasskeyPrfOutput(pkCred).output;
 
             const credentialJson: AuthenticationCredentialJSON = {
                 id: pkCred.id,
@@ -485,7 +559,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     authenticatorData: btoa(String.fromCharCode(...new Uint8Array(assertion.authenticatorData))),
                     signature: btoa(String.fromCharCode(...new Uint8Array(assertion.signature))),
                 },
-                clientExtensionResults: pkCred.getClientExtensionResults(),
+                clientExtensionResults: {},
             };
 
             // 4. Complete passkey login
@@ -499,6 +573,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             await saveSession(jwt, refreshToken, userId, displayName);
 
             const needsSetup = data.onboarding_required;
+
+            // 5. If this passkey has a wrapped Master Key and PRF output is
+            //    available, unlock locally and skip the master password screen.
+            if (!needsSetup && data.key_envelope && prfOutput) {
+                try {
+                    const kek = await derivePasskeyKek(prfOutput, userId, pkCred.id);
+                    const mk = await unwrapMasterKeyWithPasskey(
+                        data.key_envelope,
+                        kek,
+                        userId,
+                        pkCred.id,
+                    );
+                    const challenge = await api.getChallenge();
+                    const proof = await signChallenge(mk, challenge.challenge_b64);
+                    const verifyResult = await api.verifyChallenge(challenge.challenge_id, proof);
+                    if (!verifyResult.valid) {
+                        throw new Error("Unwrapped master key does not match verifier");
+                    }
+                    await migrateLegacyIdentityIfNeeded(mk, userId);
+                    await persistMasterKey(mk);
+                    setState({ stage: "authenticated", jwt, masterKey: mk, userId, displayName });
+                    return;
+                } catch (err) {
+                    console.warn("Passkey master key unlock failed; falling back to master password:", err);
+                }
+            }
+
             setState({
                 stage: "oauth_done",
                 jwt,
@@ -535,6 +636,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             };
 
             // 3. Build WebAuthn creation options
+            const prfExtensions = await passkeyPrfExtensionInput();
             const publicKey: PublicKeyCredentialCreationOptions = {
                 rp: creation_options.rp,
                 user: {
@@ -553,6 +655,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     userVerification: "preferred",
                     residentKey: "preferred",
                 },
+                extensions: prfExtensions,
             };
 
             // 4. Ask browser to create a passkey
@@ -585,22 +688,64 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     clientDataJSON: abToB64(attestation.clientDataJSON),
                     attestationObject: abToB64(attestation.attestationObject),
                 },
-                clientExtensionResults: pkCred.getClientExtensionResults(),
+                // Never forward PRF outputs to the server.
+                clientExtensionResults: {},
                 transports: attestation.getTransports?.() ?? [],
                 displayName: creation_options.user.displayName || "Passkey",
             };
 
             // 6. Complete passkey registration
             await api.passkeyRegisterComplete(credentialJson);
+
+            // 7. Best-effort: if the Master Key is unlocked and the authenticator
+            //    supports PRF, wrap the Master Key with this passkey so future
+            //    logins can skip the master password.
+            const current = stateRef.current;
+            if (current.stage === "authenticated" && current.masterKey) {
+                let prfOutput = extractPasskeyPrfOutput(pkCred).output;
+                if (!prfOutput) {
+                    prfOutput = await requestPasskeyPrfAssertion(new Uint8Array(pkCred.rawId));
+                }
+                if (prfOutput) {
+                    await uploadWrappedMasterKey({
+                        masterKey: current.masterKey,
+                        userId: current.userId,
+                        credentialId: pkCred.id,
+                        prfOutput,
+                    });
+                } else {
+                    console.warn("Passkey does not support PRF unlock; registered for login only.");
+                }
+            }
         } catch (err: unknown) {
             console.error("Passkey registration error:", err);
             throw err;
         }
     }, []);
 
+    const enablePasskeyUnlock = useCallback(async (credentialId: string): Promise<void> => {
+        const current = stateRef.current;
+        if (current.stage !== "authenticated" || !current.masterKey) {
+            throw new Error("Master key must be unlocked to enable passkey unlock.");
+        }
+        const prfOutput = await requestPasskeyPrfAssertion(base64UrlToBytes(credentialId));
+        if (!prfOutput) {
+            throw new Error("This passkey does not support PRF unlock.");
+        }
+        const ok = await uploadWrappedMasterKey({
+            masterKey: current.masterKey,
+            userId: current.userId,
+            credentialId,
+            prfOutput,
+        });
+        if (!ok) {
+            throw new Error("Failed to store passkey unlock envelope.");
+        }
+    }, []);
+
     const value = useMemo<AuthContextValue>(
-        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout }),
-        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, setupMasterPassword, verifyMasterPassword, logout]
+        () => ({ state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, enablePasskeyUnlock, setupMasterPassword, verifyMasterPassword, logout }),
+        [state, startOAuth, handleOAuthCallback, loginWithPasskey, registerPasskey, enablePasskeyUnlock, setupMasterPassword, verifyMasterPassword, logout]
     );
 
     return <AuthContext value={value}>{children}</AuthContext>;

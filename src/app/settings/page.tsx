@@ -371,7 +371,7 @@ function ChangeMasterKeyCard({ masterKey, ownerUserId, t, onStatus, onLogout }: 
 export default function SettingsPage() {
     const { t, locale } = useTranslation();
     const router = useRouter();
-    const { state, registerPasskey, logout } = useAuth();
+    const { state, registerPasskey, enablePasskeyUnlock, logout } = useAuth();
     const [status, setStatus] = useState<{ type: "success" | "error"; message: string } | null>(null);
     const [registering, setRegistering] = useState(false);
     const [loginRecords, setLoginRecords] = useState<LoginRecord[]>([]);
@@ -385,8 +385,9 @@ export default function SettingsPage() {
     const [telegramLoading, setTelegramLoading] = useState(true);
     const [telegramGenerating, setTelegramGenerating] = useState(false);
     const [copied, setCopied] = useState(false);
-    const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string }[]>([]);
+    const [passkeyCredentials, setPasskeyCredentials] = useState<{ credential_id: string; display_name: string; created_at: string; has_key_envelope: boolean }[]>([]);
     const [credentialsLoading, setCredentialsLoading] = useState(true);
+    const [enablingCredentialId, setEnablingCredentialId] = useState<string | null>(null);
     const [unlinkCredentialId, setUnlinkCredentialId] = useState<string | null>(null);
     const [renameCredential, setRenameCredential] = useState<{ credential_id: string; display_name: string } | null>(null);
     const [renameValue, setRenameValue] = useState("");
@@ -490,6 +491,24 @@ export default function SettingsPage() {
             setRegistering(false);
         }
     }, [registerPasskey, t]);
+
+    const handleEnablePasskeyUnlock = useCallback(async (credentialId: string) => {
+        setEnablingCredentialId(credentialId);
+        setStatus(null);
+        try {
+            await enablePasskeyUnlock(credentialId);
+            setStatus({ type: "success", message: t("settings.passkey.unlock_enabled_success") });
+            const data = await api.passkeyListCredentials();
+            setPasskeyCredentials(data.credentials);
+        } catch (err) {
+            setStatus({
+                type: "error",
+                message: err instanceof Error ? err.message : t("settings.passkey.unlock_enabled_error"),
+            });
+        } finally {
+            setEnablingCredentialId(null);
+        }
+    }, [enablePasskeyUnlock, t]);
 
     const handleUnlinkPasskey = useCallback(async () => {
         if (!unlinkCredentialId) return;
@@ -618,6 +637,9 @@ export default function SettingsPage() {
                         <p className="text-white/60 text-sm leading-relaxed">
                             {t("settings.passkey.description")}
                         </p>
+                        <p className="text-white/40 text-xs leading-relaxed">
+                            {t("settings.passkey.unlock_hint")}
+                        </p>
 
                         {credentialsLoading ? (
                             <div className="flex items-center justify-center py-4">
@@ -632,10 +654,34 @@ export default function SettingsPage() {
                                             <Fingerprint className="h-4 w-4 text-cyan-400 flex-shrink-0" />
                                             <div className="min-w-0">
                                                 <p className="text-sm text-white font-medium truncate">{cred.display_name}</p>
-                                                <p className="text-xs text-white/40">{t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}</p>
+                                                <p className="text-xs text-white/40">
+                                                    {t("settings.passkey.registered_at")}: {formatDateTime(cred.created_at)}
+                                                    {" · "}
+                                                    <span
+                                                        data-testid={`settings-passkey-unlock-status-${cred.credential_id}`}
+                                                        className={cred.has_key_envelope ? "text-emerald-300" : "text-white/40"}
+                                                    >
+                                                        {cred.has_key_envelope ? t("settings.passkey.unlock_enabled") : t("settings.passkey.unlock_disabled")}
+                                                    </span>
+                                                </p>
                                             </div>
                                         </div>
                                         <div className="flex items-center gap-1 flex-shrink-0">
+                                            {!cred.has_key_envelope && state.stage === "authenticated" && state.masterKey !== null && (
+                                                <button
+                                                    onClick={() => handleEnablePasskeyUnlock(cred.credential_id)}
+                                                    data-testid={`settings-passkey-enable-unlock-button-${cred.credential_id}`}
+                                                    className="p-2 rounded-lg text-zinc-400 hover:text-emerald-400 hover:bg-emerald-500/10 transition-colors disabled:opacity-50"
+                                                    title={t("settings.passkey.enable_unlock")}
+                                                    disabled={enablingCredentialId === cred.credential_id}
+                                                >
+                                                    {enablingCredentialId === cred.credential_id ? (
+                                                        <span className="block h-4 w-4 rounded-full border-2 border-white/40 border-t-white animate-spin" />
+                                                    ) : (
+                                                        <KeyRound className="h-4 w-4" />
+                                                    )}
+                                                </button>
+                                            )}
                                             <button
                                                 onClick={() => { setRenameCredential({ credential_id: cred.credential_id, display_name: cred.display_name }); setRenameValue(cred.display_name); }}
                                                 data-testid={`settings-passkey-rename-button-${cred.credential_id}`}

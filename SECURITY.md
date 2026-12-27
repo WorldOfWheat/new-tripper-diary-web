@@ -36,7 +36,15 @@ not from a compromised client.
 ## Known limitations
 
 - **No Master Password recovery.** Losing the password and all unlocked devices
-  means losing access to encrypted entries.
+  means losing access to encrypted entries. Enabling passkey PRF quick unlock
+  adds another unlock path, but losing all passkeys as well does not help
+  recover a forgotten password.
+- **Passkey PRF unlock depends on the authenticator.** Only WebAuthn PRF-capable
+  authenticators can wrap/unwrap the Master Key. The PRF output stays in the
+  browser and is never sent to the server; the server stores only an AEAD
+  envelope. The server cannot verify PRF output truthfulness (client extension),
+  consistent with the trusted-client-JS model above. Re-keying the Master
+  Password invalidates existing passkey envelopes.
 - **ZIP export is plaintext.** It is not protected by E2EE.
 - A stolen signed-in browser exposes the in-memory Master Key for up to 30
   minutes; there is no server-side remote wipe.

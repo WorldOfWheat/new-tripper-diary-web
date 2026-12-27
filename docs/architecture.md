@@ -99,14 +99,21 @@ readable by JavaScript.
 Responsibilities:
 
 - Start OAuth / passkey login and handle the OAuth callback.
+- For passkeys enrolled for PRF unlock, request a PRF evaluation on login,
+  unwrap the credential's Master Key envelope locally, verify it against the
+  server challenge, and skip `/auth/master-key`. PRF output is never sent to
+  the server; unsupported authenticators fall back to the master password.
 - Set up or verify the master password (Argon2id), persist the Master Key in
   IndexedDB hex for 30 minutes.
+- Enable passkey unlock from Settings by wrapping the unlocked Master Key with a
+  passkey PRF-derived KEK and uploading the envelope (`PUT .../envelope`).
 - On first authenticated load, generate identity keys (Ed25519 + X25519),
   wrap them with the Master Key, upload the public identity, and restore wrapped
   friend secrets.
 - `re-key`: when the master password changes, re-wrap identity keys, entry keys,
   and friend shared secrets with the new Master Key. There are no prekeys to
-  re-wrap.
+  re-wrap. The server deletes passkey Master Key envelopes during re-key, so
+  quick unlock must be re-enabled per passkey afterwards.
 
 The JWT and refresh token live in **httpOnly cookies**; the app never stores
 them in JS-readable storage. `secureStorage` holds the user summary, the Master

@@ -94,12 +94,18 @@ Browser ── fetch (credentials: include) ──▶ FastAPI /api/v1
 職責：
 
 - 啟動 OAuth / passkey 登入並處理 OAuth callback。
+- 對已啟用 PRF 解鎖的 passkey，登入時要求 PRF 評估、在本機解開該 credential 的
+  Master Key envelope、用伺服器 challenge 驗證後跳過 `/auth/master-key`。PRF
+  輸出絕不送到伺服器；不支援的認證器退回輸入主密碼。
 - 設定或驗證 master password（Argon2id），將 Master Key 以 hex 存入 IndexedDB
   30 分鐘。
+- 在設定頁啟用 passkey 解鎖：以 passkey 的 PRF 推導 KEK 包裝已解鎖的 Master Key，
+  上傳 envelope（`PUT .../envelope`）。
 - 首次認證載入時，產生身分金鑰（Ed25519 + X25519）、以 Master Key 包裝、上傳
   公鑰身分，並還原包裝後的朋友共享密鑰。
 - `re-key`：變更 master password 時，以新的 Master Key 重新包裝身分金鑰與所有
-  entry key 與朋友共享密鑰。已經沒有 prekey 需要重新包裝。
+  entry key 與朋友共享密鑰。已經沒有 prekey 需要重新包裝。伺服器會在 re-key 時
+  刪除 passkey Master Key envelope，因此之後需為每把 passkey 重新啟用快速解鎖。
 
 JWT 與 refresh token 存在 **httpOnly cookie**；應用程式不會把它們放進 JS 可讀的
 儲存空間。`secureStorage` 存使用者摘要、以 hex 表示的 Master Key（含到期時間）、

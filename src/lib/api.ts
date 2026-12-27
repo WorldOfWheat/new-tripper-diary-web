@@ -190,6 +190,18 @@ export interface OAuthCallbackResponse {
   onboarding_required: boolean;
 }
 
+export interface PasskeyLoginCompleteResponse extends OAuthCallbackResponse {
+  /** Master Key envelope wrapped by this passkey's PRF-derived KEK, if set up. */
+  key_envelope?: CipherEnvelope | null;
+}
+
+export interface PasskeyCredentialSummary {
+  credential_id: string;
+  display_name: string;
+  created_at: string;
+  has_key_envelope: boolean;
+}
+
 export interface RefreshTokenRequest {
   refresh_token: string;
 }
@@ -665,16 +677,29 @@ export const api = {
   },
 
   /** List registered passkeys for the current user */
-  passkeyListCredentials: async (): Promise<{ credentials: { credential_id: string; display_name: string; created_at: string }[] }> => {
+  passkeyListCredentials: async (): Promise<{ credentials: PasskeyCredentialSummary[] }> => {
     return request('/auth/passkey/credentials');
   },
 
   /** Rename a passkey credential */
-  passkeyRenameCredential: async (credentialId: string, displayName: string): Promise<{ credential_id: string; display_name: string; created_at: string }> => {
+  passkeyRenameCredential: async (credentialId: string, displayName: string): Promise<PasskeyCredentialSummary> => {
     return request(`/auth/passkey/credentials/${credentialId}`, {
       method: 'PATCH',
       body: JSON.stringify({ display_name: displayName }),
     });
+  },
+
+  /** Upload a Master Key envelope wrapped by a passkey's PRF-derived KEK */
+  passkeyPutKeyEnvelope: async (credentialId: string, envelope: CipherEnvelope): Promise<{ status: string }> => {
+    return request(`/auth/passkey/credentials/${encodeURIComponent(credentialId)}/envelope`, {
+      method: 'PUT',
+      body: JSON.stringify(envelope),
+    });
+  },
+
+  /** Fetch the wrapped Master Key envelope for one of the user's passkeys */
+  passkeyGetKeyEnvelope: async (credentialId: string): Promise<CipherEnvelope> => {
+    return request(`/auth/passkey/credentials/${encodeURIComponent(credentialId)}/envelope`);
   },
 
   /** Unlink/delete a passkey credential */
@@ -708,7 +733,7 @@ export const api = {
   },
 
   /** Complete passkey login — send the browser's credential response, get JWT tokens */
-  passkeyLoginComplete: async (credential: AuthenticationCredentialJSON): Promise<OAuthCallbackResponse> => {
+  passkeyLoginComplete: async (credential: AuthenticationCredentialJSON): Promise<PasskeyLoginCompleteResponse> => {
     return request('/auth/passkey/login/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),

@@ -21,8 +21,9 @@
 `src/lib/crypto/__tests__/` exercises the primitives and flows in isolation:
 master key derivation, identity wrapping/unwrapping and migration, entry key
 wrap/unwrap, the interactive handshake, pending-handshake state, re-key, AAD
-context binding (including cross-context rejection and v1 compatibility), and
-verification words.
+context binding (including cross-context rejection and v1 compatibility),
+verification words, and passkey PRF Master Key wrapping (KEK derivation, AAD
+binding, PRF output extraction, legacy/tampered envelope rejection).
 
 ```bash
 pnpm test          # single run

@@ -19,7 +19,8 @@
 
 `src/lib/crypto/__tests__/` 隔離測試原語與流程：master key 衍生、身分包裝/解包與
 遷移、entry key 包裝/解包、互動式交握、pending-handshake 狀態、re-key、AAD context
-綁定（含跨 context 拒絕與 v1 相容），以及驗證詞。
+綁定（含跨 context 拒絕與 v1 相容）、驗證詞，以及 passkey PRF 包裝 Master Key
+（KEK 推導、AAD 綁定、PRF 輸出擷取、舊版／竄改 envelope 拒絕）。
 
 ```bash
 pnpm test          # 單次執行

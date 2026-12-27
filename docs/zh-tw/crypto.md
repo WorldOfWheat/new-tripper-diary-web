@@ -26,6 +26,8 @@ master password
    │ Argon2id (salt + opslimit + memlimit, stored as kdf_params)
    ▼
 Master Key (32 bytes, never sent to server)
+   ├── 由 Argon2id(password) KEK 解鎖（原本的密碼路徑）
+   ├── 由 Passkey PRF → KEK 解鎖（每把 passkey 各自一份 envelope，選用）
    ├── wraps Ed25519 signing private key      ┐
    ├── wraps X25519 agreement private key     ┘ identity bundle
    │
@@ -57,6 +59,8 @@ httpOnly cookie。
 | `pending-handshake-key` | owner、friend request id、recipient | 把 pending 臨時金鑰搬到另一個邀請 |
 | `share-entry-key` | sender、recipient、entry id | 把分享金鑰複製到別的日記或收件者 |
 | `handshake-v3-greeting` | 交握 context、雙方的臨時金鑰 | greeting 的 context 綁定（transcript 簽章已涵蓋） |
+| `passkey-kek` | 擁有者 user id、credential id | 由 PRF 輸出推導 passkey KEK 的領域分隔 |
+| `passkey-master-key` | 擁有者 user id、credential id、envelope version | 把 passkey 包裝的 Master Key 搬到其他使用者／憑證／版本 |
 
 解密端一律以可信上下文重建**預期** AAD 傳給 libsodium，不把 `envelope.aad_b64`
 當作信任來源。v2 身分信封的 AAD 驗證失敗會直接拋錯，不會默默退回 legacy 衍生金鑰。
@@ -76,7 +80,39 @@ httpOnly cookie。
 變更 master password 會觸發 **re-key**：用戶端以新的 Master Key 重新包裝身分私鑰
 bundle、日記 entry key、每位好友的共享密鑰，以及尚未完成的 pending-handshake 金鑰，
 並保留各自的 context AAD，於一次 `/me/re-key` 請求中上傳。伺服器會原子性地替換所有
-包裝後的 blob。專案已不再有 prekey 私鑰需要重新包裝。
+包裝後的 blob。由於 passkey envelope 包裝的是**舊** Master Key，伺服器會在 re-key
+時刪除所有 passkey envelope；之後需在設定頁為每把 passkey 重新啟用快速解鎖。
+
+## Passkey PRF 解鎖
+
+Passkey 認證本身只取代 OAuth 作為「登入」因素，不會產生金鑰。若要讓 passkey 解鎖
+Master Key，用戶端使用 WebAuthn 的 **PRF extension**（`prf`，CTAP2 `hmac-secret`）。
+
+- 註冊時 options 會宣告 `extensions: { prf: {} }`；登入與啟用解鎖的 assertion 會帶
+  `prf.eval.first = SHA-256("tripper-passkey-mk-wrap-v1")`（`getPasskeyPrfSalt()`）。
+- 當認證器支援 PRF 且 Master Key 已解鎖時，用戶端取得 32 bytes PRF 輸出（create
+  回應若已含結果就直接使用，否則再進行一次 assertion），推導 KEK：
+  `BLAKE2b-256(prfOutput || canonicalAad("passkey-kek", ownerUserId, credentialId))`。
+- 以 XChaCha20-Poly1305 包裝 Master Key，產生 `version: 2` envelope，AAD 為
+  `("passkey-master-key", ownerUserId, credentialId, version)`，上傳到
+  `PUT /auth/passkey/credentials/{credential_id}/envelope`。
+- Passkey 登入時 assertion 會回傳 PRF 輸出；`/auth/passkey/login/complete` 會回傳
+  該 credential 的 envelope；用戶端推導 KEK、解開 Master Key，並用一般的
+  challenge/verify 端點向 verifier 確認後才進入 `authenticated`。若 PRF 不支援、
+  沒有 envelope 或解開失敗，則退回 `/auth/master-key` 輸入主密碼。
+
+安全性質與限制：
+
+- PRF 輸出與 KEK 永遠不離開瀏覽器，也不會送到 API；用戶端在序列化 credential 前
+  會清空 `clientExtensionResults`。
+- 每個 passkey credential 各存一份 envelope；新增或刪除 passkey 只影響自己那份。
+  既有 passkey 可在 Master Key 解鎖時從設定頁啟用快速解鎖。
+- 不支援 PRF 的 passkey 仍可登入，只是無法跳過主密碼。同步的平台 passkey 可能在
+  其他裝置產生相同 PRF 輸出，但支援度依瀏覽器與認證器而異，需實測。
+- 伺服器無法驗證 PRF 輸出的真實性（它是 client extension result）。這符合既有 E2EE
+  模型（本來就信任前端提供的 JS）；envelope 的 AAD 仍把密文綁定到 user + credential。
+- 若遺失所有 passkey 且忘記 Master Password，日記仍無法復原；請保留密碼或設定
+  多把 passkey 作為復原路徑。
 
 ## 密碼身分
 
@@ -286,7 +322,8 @@ entry key；結果張貼到 `/shares` 並存為 `Share`。收件者透過 `/entr
 - **刪除。** 刪除日記會移除伺服器上的中介資料與物件，但本機匯出、瀏覽器下載或
   營運備份中的副本不會自動消失。
 - **換裝置。** 輸入 Master Password 後，包裝後的身分 bundle 與朋友共享密鑰可從
-  伺服器還原，不依賴原本的 IndexedDB。
+  伺服器還原，不依賴原本的 IndexedDB。若 passkey 支援 PRF 且已有包裝的 Master Key
+  envelope，也可用 passkey 登入直接解鎖 Master Key，不必輸入主密碼。
 
 ## 已知限制
 
@@ -306,6 +343,9 @@ entry key；結果張貼到 `/shares` 並存為 `Share`。收件者透過 `/entr
   後續明文；沒有 ratchet 可恢復。
 - **既有交握不再相容。** `handshake-v1` / `handshake-v2` 已移除；升級前建立的
   pending 邀請需要重新送出。
+- **Passkey PRF 解鎖是選用且取決於認證器。** 只有實作 WebAuthn PRF extension 的
+  認證器能推導解鎖金鑰。變更 Master Password（re-key）會更換 Master Key 並清除
+  passkey envelope，之後需為每把 passkey 重新啟用快速解鎖。
 
 ## 威脅模型
 
@@ -318,6 +358,7 @@ entry key；結果張貼到 `/shares` 並存為 `Share`。收件者透過 `/entr
 | 重放/竄改交握 | 完整 transcript 簽章（身分 + 雙方臨時金鑰 + payload）+ AEAD 認證 |
 | 清除本機儲存 / 換裝置 | 包裝後的身分 bundle 與朋友密鑰可從伺服器還原 |
 | 竊取已登入的瀏覽器 | 僅限於記憶體中的 Master Key 生命週期；此情境未防禦——請依賴裝置安全與登出 |
+| 同時竊取 passkey envelope 與伺服器資料 | envelope 以 PRF 推導的 KEK 做 AEAD 加密；沒有認證器產生的 PRF 輸出無法解開 Master Key |
 | 對應用注入腳本（XSS） | 正式環境 CSP 移除 `unsafe-eval`，但解鎖期間 Master Key 仍可被讀取；需注意依賴與輸出安全 |
 | 入侵前端部署 | 可提供惡意 JS；E2EE 無法防禦惡意 client。請固定 image、審查變更並使用 release 完整性控制 |
 

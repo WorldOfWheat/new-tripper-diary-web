@@ -27,6 +27,8 @@ master password
    │ Argon2id (salt + opslimit + memlimit, stored as kdf_params)
    ▼
 Master Key (32 bytes, never sent to server)
+   ├── wrapped by Argon2id(password) KEK (optional passkey unlock is additive)
+   ├── wrapped by Passkey PRF → KEK (per-credential envelope, optional)
    ├── wraps Ed25519 signing private key      ┐
    ├── wraps X25519 agreement private key     ┘ identity bundle
    │
@@ -60,6 +62,8 @@ metadata).
 | `pending-handshake-key` | owner, friend request id, recipient | Moving a pending ephemeral key between requests |
 | `share-entry-key` | sender, recipient, entry id | Copying a share key to another entry or recipient |
 | `handshake-v3-greeting` | handshake context, both ephemeral keys | Context binding for the greeting (already signed in the transcript) |
+| `passkey-kek` | owner user id, credential id | Domain separation when deriving a passkey KEK from PRF output |
+| `passkey-master-key` | owner user id, credential id, envelope version | Moving a passkey-wrapped Master Key between users/credentials/versions |
 
 Decryption always reconstructs the **expected** AAD from trusted context and
 passes that to libsodium — it never trusts `envelope.aad_b64` as the source of
@@ -84,7 +88,49 @@ Changing the master password triggers a **re-key**: the client re-wraps the
 identity private-key bundle, every entry key, every friend shared secret, and
 any pending-handshake keys with the new Master Key, preserving their contextual
 AAD, and uploads them in one `/me/re-key` request. The server swaps all wrapped
-blobs atomically. No prekey private keys are involved.
+blobs atomically. Because passkey envelopes wrap the *old* Master Key, the
+server deletes them during re-key; quick unlock must be re-enabled per passkey
+afterwards.
+
+## Passkey PRF unlock
+
+Passkey authentication by itself only replaces OAuth as the **login** factor; it
+does not yield a key. To let a passkey unlock the Master Key, the client uses the
+WebAuthn **PRF extension** (`prf`, CTAP2 `hmac-secret`).
+
+- Registration advertises `extensions: { prf: {} }`; login and the enrollment
+  assertion request `prf.eval.first = SHA-256("tripper-passkey-mk-wrap-v1")`
+  (`getPasskeyPrfSalt()`).
+- When the authenticator supports PRF and the Master Key is unlocked, the
+  client obtains the 32-byte PRF output (from the creation response if present,
+  otherwise from a follow-up assertion) and derives a KEK:
+  `BLAKE2b-256(prfOutput || canonicalAad("passkey-kek", ownerUserId, credentialId))`.
+- The Master Key is wrapped with XChaCha20-Poly1305 as a `version: 2` envelope
+  whose AAD is `("passkey-master-key", ownerUserId, credentialId, version)` and
+  uploaded to `PUT /auth/passkey/credentials/{credential_id}/envelope`.
+- On passkey login the assertion returns the PRF output; `/auth/passkey/login/complete`
+  returns the credential's envelope; the client derives the KEK, unwraps the
+  Master Key, and confirms it against the verifier via the normal challenge/verify
+  endpoint before treating the session as `authenticated`. If PRF is
+  unsupported, no envelope exists, or unwrapping fails, the app falls back to
+  `/auth/master-key`.
+
+Security properties and limits:
+
+- The PRF output and KEK never leave the browser and are never sent to the API.
+  The client strips `clientExtensionResults` before serializing credentials.
+- One envelope is stored per passkey credential; adding/deleting a passkey only
+  affects its own envelope. Existing passkeys can be enrolled from Settings while
+  the Master Key is unlocked.
+- Passkeys without PRF support still work for login; they simply cannot skip the
+  master password. Synced platform passkeys may reproduce the same PRF output on
+  other devices, but support varies by browser and authenticator and must be
+  verified in practice.
+- The server cannot verify PRF output truthfulness (it is a client extension
+  result). This fits the existing E2EE model, where the served client JS is
+  trusted anyway; envelope AAD still binds the ciphertext to user + credential.
+- Losing every passkey while forgetting the Master Password still makes entries
+  unrecoverable; keep the password or multiple passkeys as recovery paths.
 
 ## Crypto identity
 
@@ -329,7 +375,8 @@ friend. The recipient gets a 404.
   removed.
 - **New device.** After entering the Master Password, the wrapped identity bundle
   and friend shared secrets can be restored from the server without the original
-  IndexedDB.
+  IndexedDB. If the passkey supports PRF and has a wrapped Master Key envelope,
+  passkey login can unlock the Master Key instead of typing the password.
 
 ## Known limitations
 
@@ -356,6 +403,10 @@ friend. The recipient gets a 404.
   to recover.
 - **Handshake compatibility.** `handshake-v1` / `handshake-v2` are removed;
   pending requests created before the upgrade must be sent again.
+- **Passkey PRF unlock is optional and authenticator-dependent.** Only
+  authenticators that implement the WebAuthn PRF extension can derive an unlock
+  key. Changing the Master Password (re-key) replaces the Master Key and clears
+  passkey envelopes, so quick unlock must be re-enabled for each passkey.
 
 ## Threat model
 
@@ -368,6 +419,7 @@ friend. The recipient gets a 404.
 | Replay/tamper with a handshake | Full transcript signature (identities + both ephemeral keys + payload) + AEAD |
 | Clear local storage / switch devices | The wrapped identity bundle and friend secrets restore from the server |
 | Steal a logged-in browser | Limited to the in-memory Master Key lifetime; not defended — rely on device security and logout |
+| Steal passkey envelope + server data | Envelope is AEAD-encrypted under a PRF-derived KEK; without the authenticator's PRF output the Master Key cannot be unwrapped |
 | Inject scripts into the app (XSS) | Production CSP removes `unsafe-eval`, but the Master Key is readable while unlocked; secure dependencies and output |
 | Compromise the frontend deployment | Can serve malicious JS; E2EE cannot defend against a malicious client. Pin images, review changes, and use release integrity controls |
 

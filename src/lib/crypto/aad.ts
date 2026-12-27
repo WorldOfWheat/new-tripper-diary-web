@@ -123,6 +123,25 @@ export function shareEntryKeyAad(
   return buildAad("share-entry-key", [fromUserId, toUserId, entryId]);
 }
 
+export function passkeyKekContext(
+  ownerUserId: string,
+  credentialId: string,
+): Uint8Array {
+  return buildAad("passkey-kek", [ownerUserId, credentialId]);
+}
+
+export function passkeyMasterKeyAad(
+  ownerUserId: string,
+  credentialId: string,
+  version: number,
+): Uint8Array {
+  return buildAad("passkey-master-key", [
+    ownerUserId,
+    credentialId,
+    version,
+  ]);
+}
+
 export function handshakeGreetingAad(
   context: {
     protocol: string;

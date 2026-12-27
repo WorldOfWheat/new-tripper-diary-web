@@ -88,8 +88,21 @@ function extractValidationMessage(detail: unknown): string | null {
   return unique.length > 0 ? unique.join("; ") : null;
 }
 
+interface RequestConfig {
+  /**
+   * Do not treat a 401 as an expired session. Used by public login endpoints
+   * (e.g. passkey login complete) where 401 means invalid credentials, not an
+   * expired session, so the backend error is surfaced instead of being masked.
+   */
+  skipSessionExpiry?: boolean;
+}
+
 // Safe request wrapper that checks for offline states
-async function request<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T = unknown>(
+  path: string,
+  options: RequestInit = {},
+  config: RequestConfig = {},
+): Promise<T> {
   const headers = new Headers(options.headers || {});
   if (options.body && !(options.body instanceof Uint8Array || options.body instanceof Blob)) {
     headers.set('Content-Type', 'application/json');
@@ -102,7 +115,7 @@ async function request<T = unknown>(path: string, options: RequestInit = {}): Pr
       credentials: 'include',
     });
 
-    if (response.status === 401) {
+    if (response.status === 401 && !config.skipSessionExpiry) {
       redirectToLogin();
       throw new Error("Session expired. Please log in again.");
     }
@@ -709,19 +722,19 @@ export const api = {
     });
   },
 
-  /** Begin passkey registration — returns creation options for the browser */
-  passkeyRegisterBegin: async (displayName?: string): Promise<{ creation_options: PublicKeyCredentialCreationOptionsJSON }> => {
+  /** Begin passkey registration — returns a challenge id and creation options */
+  passkeyRegisterBegin: async (displayName?: string): Promise<{ challenge_id: string; creation_options: PublicKeyCredentialCreationOptionsJSON }> => {
     return request('/auth/passkey/register/begin', {
       method: 'POST',
       body: JSON.stringify({ display_name: displayName || 'My Passkey' }),
     });
   },
 
-  /** Complete passkey registration — send the browser's credential response */
-  passkeyRegisterComplete: async (credential: RegistrationCredentialJSON): Promise<{ status: string }> => {
+  /** Complete passkey registration — send the browser's credential response and challenge id */
+  passkeyRegisterComplete: async (credential: RegistrationCredentialJSON, challengeId?: string): Promise<{ status: string }> => {
     return request('/auth/passkey/register/complete', {
       method: 'POST',
-      body: JSON.stringify({ credential }),
+      body: JSON.stringify({ credential, ...(challengeId ? { challenge_id: challengeId } : {}) }),
     });
   },
 
@@ -737,7 +750,7 @@ export const api = {
     return request('/auth/passkey/login/complete', {
       method: 'POST',
       body: JSON.stringify({ credential }),
-    });
+    }, { skipSessionExpiry: true });
   },
 
   // ── Me ──────────────────────────────────────────────────────────────────

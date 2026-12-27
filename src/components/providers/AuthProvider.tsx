@@ -623,7 +623,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
         try {
             // 1. Begin passkey registration
-            const { creation_options } = await api.passkeyRegisterBegin();
+            const { creation_options, challenge_id } = await api.passkeyRegisterBegin();
 
             // 2. Helper: convert base64 string to ArrayBuffer
             const b64ToArrayBuffer = (b64: string): ArrayBuffer => {
@@ -695,7 +695,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             };
 
             // 6. Complete passkey registration
-            await api.passkeyRegisterComplete(credentialJson);
+            await api.passkeyRegisterComplete(credentialJson, challenge_id);
 
             // 7. Best-effort: if the Master Key is unlocked and the authenticator
             //    supports PRF, wrap the Master Key with this passkey so future

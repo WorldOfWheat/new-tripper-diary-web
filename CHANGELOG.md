@@ -19,6 +19,15 @@ versioning.
   unlock for existing passkeys while the Master Key is unlocked.
 - Crypto unit tests for passkey PRF handling (`passkey.test.ts`).
 
+### Fixed
+
+- Passkey registration sends the `challenge_id` returned by
+  `/auth/passkey/register/begin` with `/register/complete`, preventing stale
+  pending challenges from failing registration.
+- `passkeyLoginComplete` no longer converts a 401 into "Session expired. Please
+  log in again."; the backend error (e.g. `Passkey not found. Please register
+  first.`) is surfaced to the login screen instead.
+
 ### Changed
 
 - **Removed prekeys.** Friend handshakes now use the interactive `handshake-v3`

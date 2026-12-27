@@ -27,10 +27,28 @@ function ChangeMasterKeyCard({ masterKey, ownerUserId, t, onStatus, onLogout }: 
     const [newPassword, setNewPassword] = useState("");
     const [confirmPassword, setConfirmPassword] = useState("");
     const [changing, setChanging] = useState(false);
+    const [confirming, setConfirming] = useState(false);
     const [showCurrent, setShowCurrent] = useState(false);
     const [showNew, setShowNew] = useState(false);
     const [showConfirm, setShowConfirm] = useState(false);
     const [error, setError] = useState<string | null>(null);
+
+    const handleProceedToConfirm = useCallback(() => {
+        setError(null);
+        if (!masterKey) {
+            setError(t("settings.master_key.no_current"));
+            return;
+        }
+        if (newPassword.length < 6) {
+            setError(t("settings.master_key.password_too_short"));
+            return;
+        }
+        if (newPassword !== confirmPassword) {
+            setError(t("settings.master_key.password_mismatch"));
+            return;
+        }
+        setConfirming(true);
+    }, [masterKey, newPassword, confirmPassword, t]);
 
     const handleChange = useCallback(async () => {
         setError(null);
@@ -57,6 +75,7 @@ function ChangeMasterKeyCard({ masterKey, ownerUserId, t, onStatus, onLogout }: 
 
             onStatus({ type: "success", message: t("settings.master_key.success") });
             setOpen(false);
+            setConfirming(false);
             // Force logout so user re-authenticates with a refreshed token
             onLogout();
             setCurrentPassword("");
@@ -88,64 +107,96 @@ function ChangeMasterKeyCard({ masterKey, ownerUserId, t, onStatus, onLogout }: 
                 </Button>
             </div>
 
-            <Modal open={open} onClose={() => { if (!changing) { setOpen(false); setError(null); } }}
+            <Modal open={open} onClose={() => { if (!changing) { setOpen(false); setConfirming(false); setError(null); } }}
                 title={t("settings.master_key.title")}
                 testId="settings-master-key-modal"
                 footer={
                     <div className="flex justify-end gap-2">
-                        <Button variant="ghost" data-testid="settings-master-key-modal-cancel-button" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
-                            {t("common.cancel")}
-                        </Button>
-                        <Button variant="primary" data-testid="settings-master-key-modal-submit-button" onClick={handleChange} loading={changing}
-                            disabled={changing || !currentPassword || !newPassword || !confirmPassword}>
-                            {changing ? t("settings.master_key.changing") : t("settings.master_key.change")}
-                        </Button>
+                        {confirming ? (
+                            <>
+                                <Button variant="ghost" data-testid="settings-master-key-back-button" onClick={() => { setConfirming(false); setError(null); }} disabled={changing}>
+                                    {t("settings.master_key.back")}
+                                </Button>
+                                <Button variant="danger" data-testid="settings-master-key-confirm-button" onClick={handleChange} loading={changing} disabled={changing}>
+                                    {changing ? t("settings.master_key.changing") : t("settings.master_key.confirm_change")}
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <Button variant="ghost" data-testid="settings-master-key-modal-cancel-button" onClick={() => { setOpen(false); setError(null); }} disabled={changing}>
+                                    {t("common.cancel")}
+                                </Button>
+                                <Button variant="primary" data-testid="settings-master-key-modal-submit-button" onClick={handleProceedToConfirm}
+                                    disabled={changing || !currentPassword || !newPassword || !confirmPassword}>
+                                    {t("settings.master_key.change")}
+                                </Button>
+                            </>
+                        )}
                     </div>
                 }>
-                <div className="space-y-4">
-                    {error && (
-                        <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
-                    )}
-                    <div>
-                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.current_password")}</label>
-                        <div className="relative">
-                            <input type={showCurrent ? "text" : "password"} data-testid="settings-master-key-current-password-input" value={currentPassword}
-                                onChange={(e) => setCurrentPassword(e.target.value)}
-                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                placeholder="••••••••" />
-                            <button type="button" data-testid="settings-master-key-current-password-toggle" onClick={() => setShowCurrent(!showCurrent)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
-                                {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
+                {confirming ? (
+                    <div data-testid="settings-master-key-confirm-step" className="space-y-4">
+                        {error && (
+                            <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
+                        )}
+                        <div className="flex items-start gap-3 p-3 rounded-xl bg-red-500/10 border border-red-400/20">
+                            <AlertCircle className="h-5 w-5 text-red-300 flex-shrink-0 mt-0.5" />
+                            <p className="text-sm font-medium text-red-100">{t("settings.master_key.confirm_title")}</p>
+                        </div>
+                        <p className="text-sm text-white/70">{t("settings.master_key.confirm_intro")}</p>
+                        <ul className="space-y-2 text-sm text-white/80 list-disc pl-5">
+                            <li data-testid="settings-master-key-confirm-passkey">{t("settings.master_key.confirm_passkey")}</li>
+                            <li data-testid="settings-master-key-confirm-recovery">{t("settings.master_key.confirm_recovery")}</li>
+                            <li data-testid="settings-master-key-confirm-reencrypt">{t("settings.master_key.confirm_reencrypt")}</li>
+                            <li data-testid="settings-master-key-confirm-logout">{t("settings.master_key.confirm_logout")}</li>
+                        </ul>
+                    </div>
+                ) : (
+                    <div className="space-y-4">
+                        {error && (
+                            <div data-testid="settings-master-key-error" className="p-3 rounded-lg bg-red-500/10 border border-red-400/20 text-red-200 text-sm">{error}</div>
+                        )}
+                        <div>
+                            <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.current_password")}</label>
+                            <div className="relative">
+                                <input type={showCurrent ? "text" : "password"} data-testid="settings-master-key-current-password-input" value={currentPassword}
+                                    onChange={(e) => setCurrentPassword(e.target.value)}
+                                    className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    placeholder="••••••••" />
+                                <button type="button" data-testid="settings-master-key-current-password-toggle" onClick={() => setShowCurrent(!showCurrent)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                    {showCurrent ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.new_password")}</label>
+                            <div className="relative">
+                                <input type={showNew ? "text" : "password"} data-testid="settings-master-key-new-password-input" value={newPassword}
+                                    onChange={(e) => setNewPassword(e.target.value)}
+                                    className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    placeholder="••••••••" />
+                                <button type="button" data-testid="settings-master-key-new-password-toggle" onClick={() => setShowNew(!showNew)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                    {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
+                        </div>
+                        <div>
+                            <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.confirm_password")}</label>
+                            <div className="relative">
+                                <input type={showConfirm ? "text" : "password"} data-testid="settings-master-key-confirm-password-input" value={confirmPassword}
+                                    onChange={(e) => setConfirmPassword(e.target.value)}
+                                    className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
+                                    placeholder="••••••••" />
+                                <button type="button" data-testid="settings-master-key-confirm-password-toggle" onClick={() => setShowConfirm(!showConfirm)}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
+                                    {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                                </button>
+                            </div>
                         </div>
                     </div>
-                    <div>
-                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.new_password")}</label>
-                        <div className="relative">
-                            <input type={showNew ? "text" : "password"} data-testid="settings-master-key-new-password-input" value={newPassword}
-                                onChange={(e) => setNewPassword(e.target.value)}
-                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                placeholder="••••••••" />
-                            <button type="button" data-testid="settings-master-key-new-password-toggle" onClick={() => setShowNew(!showNew)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
-                                {showNew ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
-                        </div>
-                    </div>
-                    <div>
-                        <label className="block text-sm text-white/60 mb-1">{t("settings.master_key.confirm_password")}</label>
-                        <div className="relative">
-                            <input type={showConfirm ? "text" : "password"} data-testid="settings-master-key-confirm-password-input" value={confirmPassword}
-                                onChange={(e) => setConfirmPassword(e.target.value)}
-                                className="w-full px-4 py-2.5 pr-10 bg-white/10 border border-white/20 rounded-xl text-sm text-white placeholder-white/30 focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                placeholder="••••••••" />
-                            <button type="button" data-testid="settings-master-key-confirm-password-toggle" onClick={() => setShowConfirm(!showConfirm)}
-                                className="absolute right-3 top-1/2 -translate-y-1/2 text-white/40 hover:text-white/70">
-                                {showConfirm ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                            </button>
-                        </div>
-                    </div>
-                </div>
+                )}
             </Modal>
         </>
     );

@@ -336,7 +336,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                 data-testid="date-picker-trigger"
                 type="button"
                 onClick={() => setOpen(!open)}
-                aria-label={label ? `${label}, ${displayDate}` : `Date, ${displayDate}`}
+                aria-label={label ? `${label}, ${displayDate}` : t("datepicker.date_label", { date: displayDate })}
                 aria-haspopup="dialog"
                 aria-expanded={open}
                 aria-controls={calendarId}
@@ -375,7 +375,10 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                 data-testid="date-picker-prev-month-button"
                                 onClick={prevMonth}
                                 className="p-1.5 rounded-lg text-zinc-500 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                aria-label={`Previous month, ${months[viewMonth === 0 ? 11 : viewMonth - 1]} ${viewMonth === 0 ? viewYear - 1 : viewYear}`}
+                                aria-label={t("datepicker.previous_month", {
+                                    month: months[viewMonth === 0 ? 11 : viewMonth - 1],
+                                    year: viewMonth === 0 ? viewYear - 1 : viewYear,
+                                })}
                             >
                                 <ChevronLeft className="h-5 w-5" aria-hidden="true" />
                             </button>
@@ -392,7 +395,10 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                 data-testid="date-picker-next-month-button"
                                 onClick={nextMonth}
                                 className="p-1.5 rounded-lg text-zinc-500 hover:text-purple-600 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors focus:outline-none focus:ring-2 focus:ring-purple-400"
-                                aria-label={`Next month, ${months[viewMonth === 11 ? 0 : viewMonth + 1]} ${viewMonth === 11 ? viewYear + 1 : viewYear}`}
+                                aria-label={t("datepicker.next_month", {
+                                    month: months[viewMonth === 11 ? 0 : viewMonth + 1],
+                                    year: viewMonth === 11 ? viewYear + 1 : viewYear,
+                                })}
                             >
                                 <ChevronRight className="h-5 w-5" aria-hidden="true" />
                             </button>
@@ -429,7 +435,11 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                         const isFocused = focusedDay === day;
                                         const hasEntry = highlightedDates?.has(dateStr);
                                         const ariaLabel = formatAriaDate(dateStr, locale)
-                                            + (hasEntry ? `, has diary entry${highlightedDates && highlightedDates.size > 1 ? 's' : ''}` : '');
+                                            + (hasEntry
+                                                ? (highlightedDates && highlightedDates.size > 1
+                                                    ? t("datepicker.has_entries")
+                                                    : t("datepicker.has_entry"))
+                                                : '');
 
                                         return (
                                             <div key={day} role="gridcell">
@@ -485,7 +495,7 @@ export function DatePicker({ value, onChange, label, className = "", highlighted
                                 onClick={handleToday}
                                 className="text-xs font-medium text-purple-600 dark:text-purple-400 hover:text-purple-700 dark:hover:text-purple-300 transition-colors px-3 py-1 rounded-lg hover:bg-purple-50 dark:hover:bg-purple-900/20 focus:outline-none focus:ring-2 focus:ring-purple-400"
                             >
-                                {t("common.today") || "Today"}
+                                {t("common.today")}
                             </button>
                         </div>
                     </div>

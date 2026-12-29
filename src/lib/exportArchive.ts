@@ -1,5 +1,6 @@
 import JSZip from "jszip";
 import { api } from "./api";
+import { t } from "./i18n";
 import type { CipherEnvelope } from "./crypto/types";
 import { unwrapEntryKey, decryptEntryPayload } from "./crypto/entries";
 import { entryKeyAad, entryManifestAad, entryPayloadAad } from "./crypto/aad";
@@ -55,11 +56,11 @@ export async function exportAllEntriesAsZip(
     userId?: string | null,
 ): Promise<Blob> {
     // 1. Fetch ALL entry summaries via cursor-based pagination
-    onProgress?.({ current: 0, total: 0, message: "Fetching entries..." });
+    onProgress?.({ current: 0, total: 0, message: t("diary.export_fetching") });
     const entries = await fetchAllOwnEntries();
 
     if (entries.length === 0) {
-        throw new Error("No entries to export");
+        throw new Error(t("diary.export_no_entries"));
     }
 
     const zip = new JSZip();
@@ -71,7 +72,9 @@ export async function exportAllEntriesAsZip(
         onProgress?.({
             current: processed,
             total,
-            message: `Processing: ${summary.title || "Untitled"} (${processed}/${total})`,
+            message: t("diary.export_processing", {
+                title: summary.title || t("common.untitled"),
+            }),
         });
 
         // 2. Fetch full detail for each entry
@@ -165,7 +168,7 @@ export async function exportAllEntriesAsZip(
                 }
             } catch (err) {
                 console.error(`Failed to decrypt text for entry ${summary.entry_id}:`, err);
-                entryFolder.file("content.txt", "[Decryption failed]", { unixPermissions: "644" });
+                entryFolder.file("content.txt", t("diary.export_content_decryption_failed"), { unixPermissions: "644" });
             }
         } else if (entry.payload_objects?.text_object_id) {
             // Public/unencrypted entry
@@ -181,10 +184,10 @@ export async function exportAllEntriesAsZip(
                 }
             } catch (err) {
                 console.error(`Failed to load text for public entry ${summary.entry_id}:`, err);
-                entryFolder.file("content.txt", "[Failed to load content]", { unixPermissions: "644" });
+                entryFolder.file("content.txt", t("diary.export_content_load_failed"), { unixPermissions: "644" });
             }
         } else {
-            entryFolder.file("content.txt", "[No content]", { unixPermissions: "644" });
+            entryFolder.file("content.txt", t("diary.export_no_content"), { unixPermissions: "644" });
         }
 
         // 5. Extract / decrypt images
@@ -225,7 +228,7 @@ export async function exportAllEntriesAsZip(
     }
 
     // 6. Generate the ZIP blob
-    onProgress?.({ current: total, total, message: "Generating ZIP archive..." });
+    onProgress?.({ current: total, total, message: t("diary.export_generating") });
     const blob = await zip.generateAsync({ type: "blob" });
     return blob;
 }

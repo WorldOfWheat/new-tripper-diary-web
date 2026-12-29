@@ -329,7 +329,7 @@ function FriendsContent() {
                     displayName:
                         pending.recipientDisplayName ||
                         recipientIdentity.display_name ||
-                        "User",
+                        t("common.user"),
                     words,
                 });
             } catch (err) {
@@ -403,7 +403,7 @@ function FriendsContent() {
 
         try {
             if (!ownerUserId) {
-                throw new Error("Not authenticated");
+                throw new Error(t("errors.not_authenticated"));
             }
 
             const {
@@ -458,7 +458,7 @@ function FriendsContent() {
         try {
             const handshakeRes = await api.getHandshakeMessages(requestId);
             if (state.stage !== "authenticated" || !state.masterKey) {
-                throw new Error("Missing handshake data or master key");
+                throw new Error(t("errors.missing_handshake_data"));
             }
             const masterKey = state.masterKey;
 
@@ -469,7 +469,7 @@ function FriendsContent() {
             const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (!ownerUserId) {
-                throw new Error("Not authenticated");
+                throw new Error(t("errors.not_authenticated"));
             }
 
             // The initiator's initial message is the incoming v3 message with no
@@ -479,7 +479,7 @@ function FriendsContent() {
                 .map((m) => m.handshake_message)
                 .find((h) => h.type === "handshake-v3" && !h.payload_cipher);
             if (!initial) {
-                throw new Error("找不到對方的交握訊息");
+                throw new Error(t("errors.handshake_message_not_found"));
             }
 
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
@@ -555,7 +555,7 @@ function FriendsContent() {
                 result.sharedSecret,
             );
 
-            const displayName = senderIdentity.display_name || "User";
+            const displayName = senderIdentity.display_name || t("common.user");
             setPendingAccept({
                 requestId,
                 userId: fromUserId,
@@ -577,7 +577,7 @@ function FriendsContent() {
                 newFingerprint,
             });
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to compute shared secret");
+            setError(err instanceof Error ? err.message : t("errors.failed_compute_shared_secret"));
         } finally {
             setAcceptingId(null);
         }
@@ -599,7 +599,7 @@ function FriendsContent() {
             const { fromBase64, toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
-                throw new Error("Master key required for key agreement");
+                throw new Error(t("errors.master_key_required_for_agreement"));
             }
             const masterKey = state.masterKey;
 
@@ -608,7 +608,7 @@ function FriendsContent() {
             // when it accepts.
             const recipientIdentity = await api.getUserIdentity(userId);
             if (!ownerUserId) {
-                throw new Error("Not authenticated");
+                throw new Error(t("errors.not_authenticated"));
             }
 
             // Local TOFU: a changed identity is a hard stop on the send path
@@ -627,7 +627,7 @@ function FriendsContent() {
                     const newFp = await fingerprintIdentity(err.current);
                     throw new Error(
                         t("friends.identity_changed_view", {
-                            name: recipientIdentity.display_name || "User",
+                            name: recipientIdentity.display_name || t("common.user"),
                             oldFingerprint: oldFp,
                             newFingerprint: newFp,
                         }),
@@ -711,7 +711,7 @@ function FriendsContent() {
             );
             setError(t("friends.friend_request_sent", { name: displayName }));
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to send friend request");
+            setError(err instanceof Error ? err.message : t("errors.failed_send_friend_request"));
         } finally {
             setAddingFriend(null);
         }
@@ -729,11 +729,11 @@ function FriendsContent() {
             const { toBase64 } = await import("@/lib/crypto/utils");
 
             if (state.stage !== "authenticated" || !state.masterKey) {
-                throw new Error("Master key required");
+                throw new Error(t("errors.master_key_required"));
             }
 
             if (!ownerUserId) {
-                throw new Error("Not authenticated");
+                throw new Error(t("errors.not_authenticated"));
             }
 
             // Resolve our long-lived identity keys from the master-key-wrapped bundle.
@@ -784,9 +784,7 @@ function FriendsContent() {
             // handshake, which is worse than showing no code at all.
             const sharedSecret = await loadSharedSecret(userId, ownerUserId, state.masterKey);
             if (!sharedSecret) {
-                throw new Error(
-                    "此裝置沒有這位好友的 shared secret，無法顯示安全碼。請重新建立好友關係以重新產生。",
-                );
+                throw new Error(t("errors.shared_secret_missing"));
             }
 
             const words = await computeVerificationWords(
@@ -797,7 +795,7 @@ function FriendsContent() {
 
             setVerifyModal({ type: "view", userId, displayName, words });
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to compute security code");
+            setError(err instanceof Error ? err.message : t("errors.failed_compute_security_code"));
         }
     }, [state, ownerUserId, t]);
 
@@ -806,7 +804,7 @@ function FriendsContent() {
             await api.rejectRequest(requestId);
             setRequests((prev) => prev.filter((r) => r.friend_request_id !== requestId));
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to reject request");
+            setError(err instanceof Error ? err.message : t("errors.failed_reject_request"));
         }
     };
 
@@ -816,7 +814,7 @@ function FriendsContent() {
             await api.removeFriend(removeConfirm);
             setFriends((prev) => prev.filter((f) => f.friendship_id !== removeConfirm));
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to remove friend");
+            setError(err instanceof Error ? err.message : t("errors.failed_remove_friend"));
         } finally {
             setRemoveConfirm(null);
         }
@@ -846,7 +844,7 @@ function FriendsContent() {
             // Prefer the server-provided validation message when available,
             // otherwise fall back to a localized generic message.
             const message = err instanceof Error ? err.message : "";
-            const isGenericApiError = !message || /^API error: \d+$/.test(message);
+            const isGenericApiError = !message || /^(?:API error|API 錯誤)[:：]\s*\d+$/.test(message);
             setError(isGenericApiError ? t("friends.search_failed") : message);
             setSearchResults([]);
         } finally {

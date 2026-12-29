@@ -277,11 +277,11 @@ export default function SettingsPage() {
             setTelegramExpiresAt(data.expires_at);
             setCopied(false);
         } catch (err) {
-            setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to generate link code" });
+            setStatus({ type: "error", message: err instanceof Error ? err.message : t("errors.failed_generate_link_code") });
         } finally {
             setTelegramGenerating(false);
         }
-    }, []);
+    }, [t]);
 
     const handleCopyCode = useCallback(() => {
         if (telegramCode) {
@@ -388,7 +388,7 @@ export default function SettingsPage() {
 
     const displayName = state.stage === "authenticated" || state.stage === "oauth_done"
         ? state.displayName
-        : "User";
+        : t("common.user");
 
     if (state.stage === "loading") {
         return (
@@ -576,7 +576,7 @@ export default function SettingsPage() {
                                 <div>
                                     <p className="text-green-200 text-sm font-medium">{t("settings.telegram.linked")}</p>
                                     {telegramChatId && (
-                                        <p className="text-green-300/60 text-xs font-mono mt-1">Chat ID: {telegramChatId}</p>
+                                        <p className="text-green-300/60 text-xs font-mono mt-1">{t("settings.telegram.chat_id")} {telegramChatId}</p>
                                     )}
                                 </div>
                             </div>
@@ -594,7 +594,7 @@ export default function SettingsPage() {
                                         setTelegramChatId(null);
                                         setStatus({ type: "success", message: t("settings.telegram.unlink_success") });
                                     } catch (err) {
-                                        setStatus({ type: "error", message: err instanceof Error ? err.message : "Failed to unlink Telegram" });
+                                        setStatus({ type: "error", message: err instanceof Error ? err.message : t("errors.failed_unlink_telegram") });
                                     }
                                 }}
                                 data-testid="settings-telegram-unlink-button"

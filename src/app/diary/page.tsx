@@ -100,12 +100,12 @@ export default function DiaryListPage() {
             setCursor(res.next_cursor ?? null);
             setHasMore(res.next_cursor != null);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to load entries");
+            setError(err instanceof Error ? err.message : t("errors.failed_load_entries"));
         } finally {
             setLoading(false);
             setLoadingMore(false);
         }
-    }, [apiSort, filter, tagFilter]);
+    }, [apiSort, filter, tagFilter, t]);
 
     // Initial load + reset when filter/sort/tag changes
     useEffect(() => {
@@ -326,7 +326,7 @@ export default function DiaryListPage() {
             downloadBlob(blob, `tripper-diary-export-${dateStr}.zip`);
             setExportStatus("success");
         } catch (err) {
-            const message = err instanceof Error ? err.message : "Unknown error";
+            const message = err instanceof Error ? err.message : t("errors.unknown");
             setExportError(message);
             setExportStatus("error");
         } finally {
@@ -614,7 +614,7 @@ export default function DiaryListPage() {
                                 >
                                     <div className="flex items-start justify-between mb-3">
                                         <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">
-                                            {entry.title || "Untitled"}
+                                            {entry.title || t("common.untitled")}
                                         </h3>
                                         {entry.starred && <Star className="h-4 w-4 text-yellow-500 fill-current flex-shrink-0" />}
                                     </div>
@@ -636,7 +636,7 @@ export default function DiaryListPage() {
                                         {formatDate(entry.occurred_on)}
                                     </p>
                                     <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-1">
-                                        {entry.word_count ?? 0} words
+                                        {t("diary.words_count", { count: entry.word_count ?? 0 })}
                                     </p>
                                 </button>
                             ))}
@@ -655,7 +655,7 @@ export default function DiaryListPage() {
                         {/* End of list */}
                         {!isSearchActive && !hasMore && entries.length > 0 && !loadingMore && (
                             <p className="text-center text-sm text-zinc-400 dark:text-zinc-500 py-8">
-                                All entries loaded
+                                {t("diary.all_loaded")}
                             </p>
                         )}
                     </>

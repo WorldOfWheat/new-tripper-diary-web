@@ -70,7 +70,7 @@ export default function HomePage() {
     );
   }
 
-  const displayName = state.stage === "authenticated" || state.stage === "oauth_done" ? state.displayName : "User";
+  const displayName = state.stage === "authenticated" || state.stage === "oauth_done" ? state.displayName : t("common.user");
 
   return (
     <div id="main-content" data-testid="home-page" className="min-h-screen">

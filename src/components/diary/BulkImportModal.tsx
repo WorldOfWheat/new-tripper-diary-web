@@ -100,16 +100,16 @@ export function BulkImportModal({ open, onClose, masterKey, userId }: BulkImport
         try {
             const parsed = parseDateFromFilename(file.name);
             if (!parsed) {
-                return { fileName: file.name, status: "error", title: file.name, message: "Could not parse date from filename" };
+                return { fileName: file.name, status: "error", title: file.name, message: t("errors.failed_parse_date") };
             }
 
             const content = (await file.text()).trim();
             if (!content) {
-                return { fileName: file.name, status: "error", title: parsed.title, message: "File is empty" };
+                return { fileName: file.name, status: "error", title: parsed.title, message: t("errors.file_empty") };
             }
 
             if (masterKey) {
-                if (!userId) throw new Error("Not authenticated");
+                if (!userId) throw new Error(t("errors.not_authenticated"));
                 const sodium = (await import("libsodium-wrappers-sumo")).default;
                 await sodium.ready;
                 const { wrapEntryKey, encryptEntryPayload } = await import("@/lib/crypto/entries");
@@ -126,7 +126,7 @@ export function BulkImportModal({ open, onClose, masterKey, userId }: BulkImport
                     }],
                 });
 
-                if (presignRes.objects.length === 0) throw new Error("Failed to get presigned upload URL");
+                if (presignRes.objects.length === 0) throw new Error(t("errors.failed_presigned_upload"));
 
                 const uploadObj = presignRes.objects[0];
                 const imageObjectIds: string[] = [];
@@ -170,7 +170,7 @@ export function BulkImportModal({ open, onClose, masterKey, userId }: BulkImport
                     }],
                 });
 
-                if (presignRes.objects.length === 0) throw new Error("Failed to get presigned upload URL");
+                if (presignRes.objects.length === 0) throw new Error(t("errors.failed_presigned_upload"));
 
                 const uploadObj = presignRes.objects[0];
                 await api.uploadToS3(uploadObj.upload_url, uploadObj.headers, new TextEncoder().encode(textPayload));
@@ -185,9 +185,9 @@ export function BulkImportModal({ open, onClose, masterKey, userId }: BulkImport
                 return { fileName: file.name, status: "success", title: parsed.title };
             }
         } catch (err) {
-            return { fileName: file.name, status: "error", title: file.name, message: err instanceof Error ? err.message : "Unknown error" };
+            return { fileName: file.name, status: "error", title: file.name, message: err instanceof Error ? err.message : t("errors.unknown") };
         }
-    }, [masterKey, userId, importTags]);
+    }, [masterKey, userId, importTags, t]);
 
     const startImport = useCallback(async () => {
         if (files.length === 0) return;

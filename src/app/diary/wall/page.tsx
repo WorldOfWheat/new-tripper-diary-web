@@ -32,20 +32,20 @@ export default function FriendsWallPage() {
                 const res = await api.getFriendEntries();
                 setEntries(res.entries || []);
             } catch (err) {
-                setError(err instanceof Error ? err.message : "Failed to load");
+                setError(err instanceof Error ? err.message : t("errors.failed_load"));
             } finally {
                 setLoading(false);
             }
         };
         load();
-    }, [state.stage]);
+    }, [state.stage, t]);
 
     return (
         <div id="main-content" data-testid="friends-wall-page" className="min-h-screen">
             <div className="psychedelic-bg text-white py-12">
                 <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
                     <div className="flex items-center gap-4 mb-4">
-                        <button data-testid="friends-wall-back-button" onClick={() => router.push("/diary")} className="text-white/70 hover:text-white">
+                        <button data-testid="friends-wall-back-button" onClick={() => router.push("/diary")} className="text-white/70 hover:text-white" aria-label={t("common.back")}>
                             <ArrowLeft className="h-5 w-5" />
                         </button>
                         <h1 className="text-3xl font-bold">{t("diary.wall.title")}</h1>
@@ -62,7 +62,7 @@ export default function FriendsWallPage() {
                 ) : error ? (
                     <div data-testid="friends-wall-error" className="text-center py-16">
                         <p className="text-red-500 mb-4">{error}</p>
-                        <Button variant="outline" data-testid="friends-wall-retry-button" onClick={() => window.location.reload()}>Retry</Button>
+                        <Button variant="outline" data-testid="friends-wall-retry-button" onClick={() => window.location.reload()}>{t("error.retry")}</Button>
                     </div>
                 ) : entries.length === 0 ? (
                     <div data-testid="friends-wall-empty-state" className="text-center py-16">
@@ -79,7 +79,7 @@ export default function FriendsWallPage() {
                                 className="group bg-white dark:bg-zinc-900 rounded-2xl p-6 psychedelic-border psychedelic-glow hover:scale-[1.02] transition-all duration-200 text-left w-full"
                             >
                                 <h3 className="font-semibold text-zinc-900 dark:text-zinc-100 line-clamp-2 mb-2">
-                                    {entry.title || "Untitled"}
+                                    {entry.title || t("common.untitled")}
                                 </h3>
                                 {entry.tags && entry.tags.length > 0 && (
                                     <div className="flex flex-wrap gap-1.5 mb-2">
@@ -94,7 +94,7 @@ export default function FriendsWallPage() {
                                     {formatDate(entry.occurred_on || entry.created_at)}
                                 </p>
                                 <p className="text-xs text-zinc-400 dark:text-zinc-500 mt-1">
-                                    {entry.word_count ?? 0} words
+                                    {t("diary.words_count", { count: entry.word_count ?? 0 })}
                                 </p>
                             </button>
                         ))}

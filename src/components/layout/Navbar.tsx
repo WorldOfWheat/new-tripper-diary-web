@@ -71,7 +71,7 @@ export function Navbar() {
                     </Link>
 
                     {/* Desktop nav */}
-                    <nav data-testid="navbar-desktop" className="hidden md:flex items-center gap-1" aria-label="Main navigation">
+                    <nav data-testid="navbar-desktop" className="hidden md:flex items-center gap-1" aria-label={t("nav.main_navigation")}>
                         {isAuth &&
                             navLinks.map((link) => {
                                 const Icon = link.icon;
@@ -105,7 +105,7 @@ export function Navbar() {
                             }}
                             data-testid="navbar-language-toggle"
                             className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
-                            aria-label="Switch language"
+                            aria-label={t("nav.switch_language")}
                         >
                             <Languages className="h-5 w-5" />
                             <span className="sr-only">{mounted ? (locale === "zh-TW" ? "English" : "中文") : ""}</span>
@@ -115,7 +115,7 @@ export function Navbar() {
                             onClick={toggleTheme}
                             data-testid="navbar-theme-toggle"
                             className="p-3 rounded-lg text-zinc-500 hover:text-purple-600 dark:text-zinc-400 dark:hover:text-purple-400 hover:bg-purple-50 dark:hover:bg-purple-900/20 transition-colors"
-                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : "Toggle theme"}
+                            aria-label={mounted ? (theme === "dark" ? t("theme.light") : t("theme.dark")) : t("theme.toggle")}
                         >
                             {mounted ? (theme === "dark" ? <Sun className="h-5 w-5" /> : <Moon className="h-5 w-5" />) : <div className="h-5 w-5" />}
                         </button>
@@ -148,7 +148,7 @@ export function Navbar() {
 
                 {/* Mobile nav */}
                 {mobileOpen && (
-                    <nav data-testid="navbar-mobile-menu" className="md:hidden border-t border-purple-100 dark:border-purple-800/30 py-3" aria-label="Mobile navigation">
+                    <nav data-testid="navbar-mobile-menu" className="md:hidden border-t border-purple-100 dark:border-purple-800/30 py-3" aria-label={t("nav.mobile_navigation")}>
                         {isAuth &&
                             navLinks.map((link) => {
                                 const Icon = link.icon;

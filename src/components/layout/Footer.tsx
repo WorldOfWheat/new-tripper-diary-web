@@ -46,14 +46,14 @@ export function Footer() {
                             <span
                                 data-testid="footer-version"
                                 className="inline-flex items-center gap-1 rounded-full border border-purple-200/50 dark:border-purple-800/30 bg-purple-50 dark:bg-purple-900/20 px-2 py-0.5 text-xs font-medium text-purple-600 dark:text-purple-400"
-                                title={gitHash ? `Commit: ${gitHash}` : undefined}
+                                title={gitHash ? `${t("footer.commit")}: ${gitHash}` : undefined}
                             >
                                 <Code2 className="h-3 w-3" />
                                 v{appVersion}{gitHash ? ` (${gitHash})` : ''}
                             </span>
                         )}
                     </div>
-                    <nav data-testid="footer-nav" className="flex items-center gap-6" aria-label="Footer navigation">
+                    <nav data-testid="footer-nav" className="flex items-center gap-6" aria-label={t("footer.navigation")}>
                         <Link
                             href="/help"
                             data-testid="footer-help-link"

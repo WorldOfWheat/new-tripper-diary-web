@@ -439,7 +439,7 @@ function EditorContent() {
                 return cjkCount + englishWords;
             })() : 0;
             const entryPayload = {
-                title: title.trim() || "Untitled",
+                title: title.trim() || t("common.untitled"),
                 starred,
                 occurred_on: date,
                 visibility,
@@ -521,7 +521,7 @@ function EditorContent() {
         } finally {
             setSaving(false);
         }
-    }, [title, content, date, starred, tags, visibility, images, state, router, editId]);
+    }, [title, content, date, starred, tags, visibility, images, state, router, editId, t]);
 
     const handleClear = () => {
         setTitle("");
@@ -690,7 +690,7 @@ function EditorContent() {
 
                 {/* Visibility Selector */}
                 <div className="mb-6">
-                    <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">{t("diary.editor.visibility") || "Visibility"}</h3>
+                    <h3 className="text-sm font-medium text-zinc-500 dark:text-zinc-400 mb-3">{t("diary.editor.visibility")}</h3>
                     <div className="flex gap-2">
                         <button
                             type="button"
@@ -860,14 +860,14 @@ function EditorContent() {
                         onClick={() => setPreviewImage(null)}
                         data-testid="diary-editor-image-preview-close-button"
                         className="absolute top-4 right-4 p-2 text-white/70 hover:text-white bg-black/30 rounded-full transition-colors z-10"
-                        aria-label="Close preview"
+                        aria-label={t("diary.view.close_preview")}
                     >
                         <X className="h-6 w-6" />
                     </button>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                         src={previewImage}
-                        alt="Preview"
+                        alt={t("diary.view.preview_alt")}
                         className="max-w-[95vw] max-h-[95vh] object-contain rounded-2xl"
                         onClick={(e) => e.stopPropagation()}
                     />

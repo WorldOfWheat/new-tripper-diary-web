@@ -65,6 +65,11 @@ export default function AdminPage() {
 
     const defaultWebhookUrl = `${getApiUrl()}/api/v1/telegram/webhook`;
 
+    const translateOr = useCallback((key: string, fallback: string) => {
+        const value = t(key);
+        return value !== key ? value : fallback;
+    }, [t]);
+
     const loadWebhookStatus = useCallback(async () => {
         setWebhookLoading(true);
         setError(null);
@@ -74,11 +79,11 @@ export default function AdminPage() {
             setWebhookUrl(data.url || defaultWebhookUrl);
         } catch (err) {
             const msg = err instanceof Error ? err.message : "";
-            setError(msg || "Failed to load webhook status");
+            setError(msg || t("errors.failed_load_webhook_status"));
         } finally {
             setWebhookLoading(false);
         }
-    }, [defaultWebhookUrl]);
+    }, [defaultWebhookUrl, t]);
 
     const handleSetWebhook = useCallback(async () => {
         setWebhookSetting(true);
@@ -88,14 +93,14 @@ export default function AdminPage() {
             if (data.ok) {
                 await loadWebhookStatus();
             } else {
-                setError(data.description || "Failed to set webhook");
+                setError(data.description || t("errors.failed_set_webhook"));
             }
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to set webhook");
+            setError(err instanceof Error ? err.message : t("errors.failed_set_webhook"));
         } finally {
             setWebhookSetting(false);
         }
-    }, [webhookUrl, loadWebhookStatus]);
+    }, [webhookUrl, loadWebhookStatus, t]);
 
     const handleDeleteWebhook = useCallback(async () => {
         setWebhookSetting(true);
@@ -104,11 +109,11 @@ export default function AdminPage() {
             await api.deleteTelegramWebhook();
             await loadWebhookStatus();
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to delete webhook");
+            setError(err instanceof Error ? err.message : t("errors.failed_delete_webhook"));
         } finally {
             setWebhookSetting(false);
         }
-    }, [loadWebhookStatus]);
+    }, [loadWebhookStatus, t]);
 
     // Plain event handler — no reactive dependencies, so memoisation is
     // unnecessary and the React Compiler cannot preserve it.
@@ -120,7 +125,7 @@ export default function AdminPage() {
             const data = await api.adminListLoginRecords(user.user_id);
             setLoginRecords(data.login_records);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to load login records");
+            setError(err instanceof Error ? err.message : t("errors.failed_load_login_records"));
         } finally {
             setLoginRecordsLoading(false);
         }
@@ -134,11 +139,11 @@ export default function AdminPage() {
             const data = await api.adminListS3Orphans();
             setS3Orphans(data.orphaned);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to load S3 orphans");
+            setError(err instanceof Error ? err.message : t("errors.failed_load_s3_orphans"));
         } finally {
             setS3OrphansLoading(false);
         }
-    }, []);
+    }, [t]);
 
     const handleCleanupS3Orphans = useCallback(async () => {
         setS3CleanupLoading(true);
@@ -148,7 +153,7 @@ export default function AdminPage() {
             setS3CleanupResult(t("admin.s3.deleted", { deleted: data.deleted_count, failed: data.failed_count }));
             setS3Orphans([]);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to cleanup S3 orphans");
+            setError(err instanceof Error ? err.message : t("errors.failed_cleanup_s3_orphans"));
         } finally {
             setS3CleanupLoading(false);
         }
@@ -167,12 +172,12 @@ export default function AdminPage() {
             if (msg.includes("403") || msg.includes("forbidden") || msg.includes("Admin access required")) {
                 setIsAdmin(false);
             } else {
-                setError(msg || "Failed to load admin data");
+                setError(msg || t("errors.failed_load_admin_data"));
             }
         } finally {
             setLoading(false);
         }
-    }, []);
+    }, [t]);
 
     const loadAuditLog = useCallback(async () => {
         setAuditLoading(true);
@@ -186,11 +191,11 @@ export default function AdminPage() {
             setAuditHasMore(res.entries.length >= AUDIT_LOG_PAGE_SIZE);
         } catch (err) {
             const msg = err instanceof Error ? err.message : "";
-            setError(msg || "Failed to load audit log");
+            setError(msg || t("errors.failed_load_audit_log"));
         } finally {
             setAuditLoading(false);
         }
-    }, []);
+    }, [t]);
 
     const loadMoreAuditLog = useCallback(async () => {
         if (auditLoadingMore || !auditHasMore) return;
@@ -207,11 +212,11 @@ export default function AdminPage() {
             }
         } catch (err) {
             const msg = err instanceof Error ? err.message : "";
-            setError(msg || "Failed to load more audit log entries");
+            setError(msg || t("errors.failed_load_more_audit_log"));
         } finally {
             setAuditLoadingMore(false);
         }
-    }, [auditOffset, auditLoadingMore, auditHasMore]);
+    }, [auditOffset, auditLoadingMore, auditHasMore, t]);
 
     // IntersectionObserver for infinite scroll
     const sentinelRef = useRef<HTMLDivElement>(null);
@@ -262,11 +267,11 @@ export default function AdminPage() {
             setUserEntries(data.entries);
         } catch (err) {
             setEntriesStatus("error");
-            setError(err instanceof Error ? err.message : "Failed to load entries");
+            setError(err instanceof Error ? err.message : t("errors.failed_load_entries"));
         } finally {
             setEntriesLoading(false);
         }
-    }, []);
+    }, [t]);
 
     const handleDeleteEntry = async () => {
         if (!deleteEntryConfirm || !entriesUser) return;
@@ -278,7 +283,7 @@ export default function AdminPage() {
             setEntriesStatus("success");
             setDeleteEntryConfirm(null);
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to delete entry");
+            setError(err instanceof Error ? err.message : t("errors.failed_delete_entry"));
         } finally {
             setActionLoading(null);
         }
@@ -292,7 +297,7 @@ export default function AdminPage() {
             await api.deleteUser(deleteUserConfirm);
             setUsers((prev) => prev.filter((u) => u.user_id !== deleteUserConfirm));
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to delete user");
+            setError(err instanceof Error ? err.message : t("errors.failed_delete_user"));
         } finally {
             setActionLoading(null);
             setDeleteUserConfirm(null);
@@ -639,8 +644,8 @@ export default function AdminPage() {
                                                 const standardKeys = new Set(["event_schema_version", "event_type", "timestamp", "prev_hash", "actor_type", "actor_id", "actor_email", "action", "target_user_id", "target_email"]);
                                                 const extraFields = Object.entries(parsed).filter(([k]) => !standardKeys.has(k));
                                                 // Translate type and action
-                                                const typeLabel = t(`admin.audit.type_${eventType}`) || eventType;
-                                                const actionLabel = action ? (t(`admin.audit.action_${action}`) || action) : "";
+                                                const typeLabel = translateOr(`admin.audit.type_${eventType}`, eventType);
+                                                const actionLabel = action ? translateOr(`admin.audit.action_${action}`, action) : "";
                                                 // Actor display
                                                 const actorDisplay = actorEmail || (actorType === "admin" ? t("admin.audit.actor_self") : actorId?.slice(0, 8) || "—");
                                                 // Target display
@@ -945,7 +950,7 @@ export default function AdminPage() {
                                                         ? "bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300"
                                                         : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500"
                                                     }`}>
-                                                    {t(`diary.visibility.${entry.visibility}`) || entry.visibility}
+                                                    {translateOr(`diary.visibility.${entry.visibility}`, entry.visibility)}
                                                 </span>
                                             </td>
                                             <td className="px-3 py-2 text-xs text-zinc-500 dark:text-zinc-400 whitespace-nowrap">
@@ -1015,7 +1020,7 @@ export default function AdminPage() {
                                             </td>
                                             <td className="px-3 py-2 text-xs font-mono text-zinc-700 dark:text-zinc-300">{r.ip_address}</td>
                                             <td className="px-3 py-2">
-                                                {t(`settings.login_history.method_${r.auth_method}`) || r.auth_method}
+                                                {translateOr(`settings.login_history.method_${r.auth_method}`, r.auth_method)}
                                             </td>
                                         </tr>
                                     ))}

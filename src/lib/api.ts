@@ -1,5 +1,6 @@
 import type { CipherEnvelope } from './crypto/types';
 import { secureStorage } from '@/lib/storage';
+import { t } from './i18n';
 
 /** Runtime config injected by the RuntimeConfig server component. */
 export interface RuntimeConfig {
@@ -49,7 +50,7 @@ export const API_URL = getApiUrl();
 // Custom error to differentiate offline server from other errors
 export class ApiOfflineError extends Error {
   constructor() {
-    super('API_OFFLINE');
+    super(t('error.offline'));
     this.name = 'ApiOfflineError';
   }
 }
@@ -117,7 +118,7 @@ async function request<T = unknown>(
 
     if (response.status === 401 && !config.skipSessionExpiry) {
       redirectToLogin();
-      throw new Error("Session expired. Please log in again.");
+      throw new Error(t("errors.session_expired"));
     }
 
     if (!response.ok) {
@@ -130,7 +131,7 @@ async function request<T = unknown>(
         (typeof detail === "string" ? detail : undefined) ||
         detail?.message ||
         extractValidationMessage(detail) ||
-        `API error: ${response.status}`;
+        t("errors.api_error", { status: response.status });
       const errorCode = detail?.error?.code || detail?.code || "unknown";
       const err: ApiError = new Error(errorMsg);
       err.statusCode = response.status;

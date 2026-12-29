@@ -163,7 +163,7 @@ function LoginContent() {
 
                                 {registrationEnabled === false && (
                                     <div className="text-center text-white/40 text-xs py-2">
-                                        New user registration is currently disabled.
+                                        {t("auth.login.registration_disabled")}
                                     </div>
                                 )}
                             </>
@@ -174,7 +174,7 @@ function LoginContent() {
                                 <div className="w-full border-t border-white/20"></div>
                             </div>
                             <div className="relative flex justify-center text-xs">
-                                <span className="bg-transparent px-2 text-white/40">or</span>
+                                <span className="bg-transparent px-2 text-white/40">{t("auth.login.or")}</span>
                             </div>
                         </div>
 
@@ -201,13 +201,14 @@ function LoginContent() {
 }
 
 export default function LoginPage() {
+    const { t } = useTranslation();
     return (
         <Suspense
             fallback={
                 <div data-testid="login-suspense-loading" className="flex min-h-screen items-center justify-center psychedelic-bg">
                     <div className="text-center">
                         <div className="h-16 w-16 rounded-full border-4 border-white border-t-transparent animate-spin mx-auto mb-4" />
-                        <p className="text-white/70">Loading...</p>
+                        <p className="text-white/70">{t("common.loading")}</p>
                     </div>
                 </div>
             }

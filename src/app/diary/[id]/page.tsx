@@ -75,7 +75,7 @@ export default function DiaryViewPage() {
                 // Determine if this is our own entry or a friend's entry
                 const ownerId = data.owner?.user_id || data.user_id;
                 if (!ownerId) {
-                    throw new Error("Entry has no owner information");
+                    throw new Error(t("errors.entry_no_owner"));
                 }
                 const isOwnEntry = ownerId === state.userId;
                 setIsOwnEntry(isOwnEntry);
@@ -124,7 +124,7 @@ export default function DiaryViewPage() {
                         }
 
                         if (!entryKey) {
-                            setDecryptedContent("🔒 This entry is encrypted. Only the owner can decrypt it with their master key.");
+                            setDecryptedContent(t("diary.view.encrypted_owner_only"));
                             setDecrypting(false);
                             return;
                         }
@@ -174,12 +174,12 @@ export default function DiaryViewPage() {
                         }
                     } catch (decryptErr) {
                         console.error("Decryption error:", decryptErr);
-                        setDecryptedContent("⚠ This entry is encrypted. Only the owner can decrypt it with their master key.");
+                        setDecryptedContent(t("diary.view.encrypted_owner_only_warning"));
                     } finally {
                         setDecrypting(false);
                     }
                 } else if (isEncrypted) {
-                    setDecryptedContent("🔒 This entry is encrypted. You need the owner's master key to view it.");
+                    setDecryptedContent(t("diary.view.encrypted_need_owner_key"));
                 } else {
                     setDecrypting(true);
                     try {
@@ -209,13 +209,13 @@ export default function DiaryViewPage() {
                     }
                 }
             } catch (err) {
-                setError(err instanceof Error ? err.message : "Failed to load entry");
+                setError(err instanceof Error ? err.message : t("errors.failed_load_entry"));
             } finally {
                 setLoading(false);
             }
         };
         load();
-    }, [state.stage, id, state]);
+    }, [state.stage, id, state, t]);
 
     const handleDelete = useCallback(async () => {
         if (!id) return;
@@ -224,12 +224,12 @@ export default function DiaryViewPage() {
             await api.deleteEntry(id);
             router.push("/diary");
         } catch (err) {
-            setError(err instanceof Error ? err.message : "Failed to delete");
+            setError(err instanceof Error ? err.message : t("errors.failed_delete"));
         } finally {
             setDeleting(false);
             setDeleteOpen(false);
         }
-    }, [id, router]);
+    }, [id, router, t]);
 
     if (state.stage === "loading" || state.stage === "unauthenticated") {
         return (
@@ -297,7 +297,7 @@ export default function DiaryViewPage() {
                                 </div>
                             </div>
                             {isOwnEntry && (
-                                <nav className="flex items-center gap-2" aria-label="Entry actions">
+                                <nav className="flex items-center gap-2" aria-label={t("diary.view.actions")}>
                                     <Button
                                         variant="ghost"
                                         size="sm"
@@ -321,7 +321,7 @@ export default function DiaryViewPage() {
                         </div>
 
                         <h1 data-testid="diary-detail-title" className="text-3xl font-bold text-zinc-900 dark:text-zinc-100 mb-4">
-                            {entry.title || "Untitled"}
+                            {entry.title || t("common.untitled")}
                         </h1>
 
                         {entry.tags && entry.tags.length > 0 && (
@@ -425,20 +425,20 @@ export default function DiaryViewPage() {
                     tabIndex={0}
                     role="dialog"
                     aria-modal="true"
-                    aria-label="Image preview"
+                    aria-label={t("diary.view.image_preview")}
                 >
                     <button
                         onClick={() => setPreviewImage(null)}
                         data-testid="diary-detail-image-preview-close-button"
                         className="absolute top-4 right-4 p-2 text-white/70 hover:text-white bg-black/30 rounded-full transition-colors z-10"
-                        aria-label="Close preview"
+                        aria-label={t("diary.view.close_preview")}
                     >
                         <X className="h-6 w-6" aria-hidden="true" />
                     </button>
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                         src={previewImage}
-                        alt="Preview"
+                        alt={t("diary.view.preview_alt")}
                         className="max-w-[95vw] max-h-[95vh] object-contain rounded-2xl"
                         onClick={(e) => e.stopPropagation()}
                     />

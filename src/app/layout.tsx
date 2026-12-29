@@ -3,6 +3,7 @@ import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers/Providers";
 import { RuntimeConfig } from "@/components/providers/RuntimeConfig";
+import { SkipToMainLink } from "@/components/layout/SkipToMainLink";
 
 // Force dynamic rendering so RuntimeConfig reads process.env at request time.
 // Without this, the layout is statically prerendered at build time and the
@@ -37,13 +38,7 @@ export default function RootLayout({
     >
       <body className="min-h-full flex flex-col bg-[var(--background)] text-[var(--foreground)]">
         <RuntimeConfig />
-        <a
-          href="#main-content"
-          data-testid="skip-to-main-content"
-          className="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 focus:z-[100] focus:px-4 focus:py-2 focus:bg-purple-600 focus:text-white focus:rounded-lg focus:shadow-lg"
-        >
-          Skip to main content
-        </a>
+        <SkipToMainLink />
         <Providers>{children}</Providers>
       </body>
     </html>

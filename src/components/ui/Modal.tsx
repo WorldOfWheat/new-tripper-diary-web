@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from "react";
 import { X } from "@/components/ui/icons";
 import { Button } from "./Button";
+import { useTranslation } from "@/lib/i18n";
 
 interface ModalProps {
     open: boolean;
@@ -14,6 +15,7 @@ interface ModalProps {
 }
 
 export function Modal({ open, onClose, title, children, footer, testId = "modal" }: ModalProps) {
+    const { t } = useTranslation();
     const overlayRef = useRef<HTMLDivElement>(null);
     const contentRef = useRef<HTMLDivElement>(null);
     const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -75,7 +77,7 @@ export function Modal({ open, onClose, title, children, footer, testId = "modal"
             onClick={(e) => { if (e.target === overlayRef.current) { onClose(); previousFocusRef.current?.focus(); } }}
             role="dialog"
             aria-modal="true"
-            aria-label={title || "Dialog"}
+            aria-label={title || t("common.dialog")}
             aria-labelledby={title ? "modal-title" : undefined}
         >
             <div
@@ -91,7 +93,7 @@ export function Modal({ open, onClose, title, children, footer, testId = "modal"
                             onClick={() => { onClose(); previousFocusRef.current?.focus(); }}
                             data-testid={`${testId}-close-button`}
                             className="p-1 rounded-lg text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-                            aria-label="Close dialog"
+                            aria-label={t("common.close_dialog")}
                         >
                             <X className="h-5 w-5" aria-hidden="true" />
                         </button>
@@ -127,6 +129,7 @@ export function ConfirmModal({
     loading?: boolean;
     testId?: string;
 }) {
+    const { t } = useTranslation();
     return (
         <Modal
             open={open}
@@ -136,10 +139,10 @@ export function ConfirmModal({
             footer={
                 <>
                     <Button variant="ghost" data-testid={`${testId}-cancel-button`} onClick={onClose} disabled={loading}>
-                        Cancel
+                        {t("common.cancel")}
                     </Button>
                     <Button variant="danger" data-testid={`${testId}-confirm-button`} onClick={onConfirm} loading={loading}>
-                        {confirmLabel || "Confirm"}
+                        {confirmLabel || t("common.confirm")}
                     </Button>
                 </>
             }

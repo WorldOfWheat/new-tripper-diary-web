@@ -241,7 +241,7 @@ export default function MasterKeyPage() {
                                         data-testid="master-key-toggle-password-visibility"
                                         onClick={() => setShowPassword(!showPassword)}
                                         className="absolute right-3 top-1/2 -translate-y-1/2 text-white/50 hover:text-white/80 transition-colors"
-                                        aria-label={showPassword ? "Hide password" : "Show password"}
+                                        aria-label={showPassword ? t("auth.master_key.hide_password") : t("auth.master_key.show_password")}
                                     >
                                         {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
                                     </button>

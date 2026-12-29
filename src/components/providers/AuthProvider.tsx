@@ -12,6 +12,7 @@ import {
 } from "@/lib/crypto/identity";
 import { identityBundleAad, isAadEnvelope } from "@/lib/crypto/aad";
 import { toBase64 } from "@/lib/crypto/utils";
+import { t } from "@/lib/i18n";
 import type { CipherEnvelope } from "@/lib/crypto/types";
 import {
     derivePasskeyKek,
@@ -392,7 +393,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const jwt = data.access_token;
             const refreshToken = data.refresh_token;
             const userId = data.user?.user_id || "me";
-            const displayName = data.user?.display_name || "User";
+            const displayName = data.user?.display_name || t("common.user");
 
             await saveSession(jwt, refreshToken, userId, displayName);
 
@@ -490,7 +491,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const result = await api.verifyChallenge(challenge.challenge_id, proof);
 
             if (!result.valid) {
-                throw new Error("Invalid master password");
+                throw new Error(t("errors.invalid_master_password"));
             }
 
             // Best-effort: upgrade legacy (derived) identities to the fixed-key bundle format.
@@ -533,7 +534,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
             const status = await api.getRecoveryKey();
             if (!status.configured || !status.envelope || !status.salt_b64 || !status.kdf_params) {
-                throw new Error("Recovery passphrase is not configured for this account.");
+                throw new Error(t("errors.recovery_not_configured"));
             }
 
             const kek = await deriveRecoveryKek(
@@ -551,7 +552,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const proof = await signChallenge(recoveredMasterKey, challenge.challenge_b64);
             const result = await api.verifyChallenge(challenge.challenge_id, proof);
             if (!result.valid) {
-                throw new Error("Invalid recovery passphrase");
+                throw new Error(t("errors.invalid_recovery_passphrase"));
             }
 
             const newMasterKey = await rekeyMasterKey({
@@ -607,7 +608,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             });
 
             if (!credential) {
-                throw new Error("Passkey assertion failed");
+                throw new Error(t("errors.passkey_assertion_failed"));
             }
 
             // 3. Convert credential to JSON for the API
@@ -635,7 +636,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             const jwt = data.access_token;
             const refreshToken = data.refresh_token;
             const userId = data.user?.user_id || "me";
-            const displayName = data.user?.display_name || "User";
+            const displayName = data.user?.display_name || t("common.user");
 
             await saveSession(jwt, refreshToken, userId, displayName);
 
@@ -656,7 +657,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                     const proof = await signChallenge(mk, challenge.challenge_b64);
                     const verifyResult = await api.verifyChallenge(challenge.challenge_id, proof);
                     if (!verifyResult.valid) {
-                        throw new Error("Unwrapped master key does not match verifier");
+                        throw new Error(t("errors.master_key_verifier_mismatch"));
                     }
                     await migrateLegacyIdentityIfNeeded(mk, userId);
                     await persistMasterKey(mk);
@@ -731,7 +732,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             });
 
             if (!credential) {
-                throw new Error("Passkey creation failed: browser returned null. Ensure your device supports WebAuthn and this site uses HTTPS (localhost is also OK).");
+                throw new Error(t("errors.passkey_creation_failed"));
             }
 
             // 5. Convert credential to JSON for the API
@@ -793,11 +794,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const enablePasskeyUnlock = useCallback(async (credentialId: string): Promise<void> => {
         const current = stateRef.current;
         if (current.stage !== "authenticated" || !current.masterKey) {
-            throw new Error("Master key must be unlocked to enable passkey unlock.");
+            throw new Error(t("errors.master_key_unlock_required"));
         }
         const prfOutput = await requestPasskeyPrfAssertion(base64UrlToBytes(credentialId));
         if (!prfOutput) {
-            throw new Error("This passkey does not support PRF unlock.");
+            throw new Error(t("errors.passkey_prf_unsupported"));
         }
         const ok = await uploadWrappedMasterKey({
             masterKey: current.masterKey,
@@ -806,7 +807,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             prfOutput,
         });
         if (!ok) {
-            throw new Error("Failed to store passkey unlock envelope.");
+            throw new Error(t("errors.passkey_envelope_store_failed"));
         }
     }, []);
 
